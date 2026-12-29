@@ -5,7 +5,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha1"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -13,6 +12,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/wuzixian/enterprise-ai-starter/internal/secutil"
 )
 
 const (
@@ -38,10 +39,7 @@ func VerifySignature(token, timestamp, nonce, encrypt, expectedSig string) bool 
 	}
 	actual := ComputeSignature(token, timestamp, nonce, encrypt)
 	expected := strings.ToLower(strings.TrimSpace(expectedSig))
-	if len(actual) != len(expected) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) == 1
+	return secutil.ConstantTimeEqual(actual, expected)
 }
 
 // Cipher implements WeCom standard AES-256-CBC with 32-byte PKCS#7 padding.
@@ -50,11 +48,18 @@ type Cipher struct {
 	aesKey []byte
 }
 
-// NewCipher builds a WeCom Cipher from the 43-character EncodingAESKey.
+// NewCipher builds a WeCom Cipher from the CorpID and 43-character EncodingAESKey.
 func NewCipher(corpID, encodingAESKey string) (*Cipher, error) {
+	corpID = strings.TrimSpace(corpID)
+	if corpID == "" {
+		return nil, errors.New("wecom corp id must not be empty")
+	}
 	encodingAESKey = strings.TrimSpace(encodingAESKey)
 	if len(encodingAESKey) != 43 {
 		return nil, fmt.Errorf("wecom encoding aes key must be 43 characters, got %d", len(encodingAESKey))
+	}
+	if strings.ContainsAny(encodingAESKey, " \t\r\n") {
+		return nil, errors.New("wecom encoding aes key must not contain whitespace")
 	}
 	key, err := base64.StdEncoding.DecodeString(encodingAESKey + "=")
 	if err != nil {
@@ -64,7 +69,7 @@ func NewCipher(corpID, encodingAESKey string) (*Cipher, error) {
 		return nil, fmt.Errorf("decoded wecom aes key must be 32 bytes, got %d", len(key))
 	}
 	return &Cipher{
-		corpID: strings.TrimSpace(corpID),
+		corpID: corpID,
 		aesKey: key,
 	}, nil
 }
@@ -72,6 +77,9 @@ func NewCipher(corpID, encodingAESKey string) (*Cipher, error) {
 // Encrypt encodes plaintext into WeCom's base64 AES-256-CBC envelope:
 // Base64(AES-256-CBC(random16 || bigEndianLen4 || plaintext || corpID || pkcs7_32)).
 func (c *Cipher) Encrypt(plaintext []byte) (string, error) {
+	if c == nil || len(c.aesKey) != 32 {
+		return "", errors.New("wecom cipher is not initialized")
+	}
 	prefix := make([]byte, randomPrefixSz)
 	if _, err := rand.Read(prefix); err != nil {
 		return "", fmt.Errorf("generate random prefix: %w", err)
@@ -96,21 +104,29 @@ func (c *Cipher) encryptWithPrefix(prefix, plaintext []byte) (string, error) {
 	raw = append(raw, lenBuf...)
 	raw = append(raw, plaintext...)
 	raw = append(raw, corpBytes...)
-	raw = pkcs7Pad(raw, pkcs7BlockSize)
 
-	ciphertext := make([]byte, len(raw))
+	padded, err := secutil.PKCS7Pad(raw, pkcs7BlockSize)
+	if err != nil {
+		return "", err
+	}
+
+	ciphertext := make([]byte, len(padded))
 	iv := c.aesKey[:aes.BlockSize]
-	cipher.NewCBCEncrypter(block, iv).CryptBlocks(ciphertext, raw)
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(ciphertext, padded)
 	return base64.StdEncoding.EncodeToString(ciphertext), nil
 }
 
 // Decrypt decodes and verifies a base64 WeCom AES-256-CBC payload.
 func (c *Cipher) Decrypt(b64Ciphertext string) ([]byte, error) {
+	if c == nil || len(c.aesKey) != 32 {
+		return nil, errors.New("wecom cipher is not initialized")
+	}
 	ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64Ciphertext))
 	if err != nil {
 		return nil, fmt.Errorf("base64 decode wecom ciphertext: %w", err)
 	}
-	if len(ciphertext) < aes.BlockSize || len(ciphertext)%aes.BlockSize != 0 {
+	// 32-byte PKCS#7 padded payloads are always at least 32 bytes and AES block-aligned.
+	if len(ciphertext) < pkcs7BlockSize || len(ciphertext)%pkcs7BlockSize != 0 {
 		return nil, errors.New("invalid wecom ciphertext block length")
 	}
 
@@ -123,7 +139,7 @@ func (c *Cipher) Decrypt(b64Ciphertext string) ([]byte, error) {
 	iv := c.aesKey[:aes.BlockSize]
 	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, ciphertext)
 
-	unpadded, err := pkcs7Unpad(plain, pkcs7BlockSize)
+	unpadded, err := secutil.PKCS7Unpad(plain, pkcs7BlockSize)
 	if err != nil {
 		return nil, err
 	}
@@ -131,48 +147,20 @@ func (c *Cipher) Decrypt(b64Ciphertext string) ([]byte, error) {
 		return nil, errors.New("decrypted wecom payload too short")
 	}
 
-	msgLen := int(binary.BigEndian.Uint32(unpadded[randomPrefixSz : randomPrefixSz+msgLenFieldSz]))
+	rawMsgLen := binary.BigEndian.Uint32(unpadded[randomPrefixSz : randomPrefixSz+msgLenFieldSz])
 	msgStart := randomPrefixSz + msgLenFieldSz
-	msgEnd := msgStart + msgLen
-	if msgLen < 0 || msgEnd > len(unpadded) {
+	if uint64(rawMsgLen) > uint64(len(unpadded)-msgStart) {
 		return nil, errors.New("invalid wecom embedded message length")
 	}
+	msgLen := int(rawMsgLen)
+	msgEnd := msgStart + msgLen
 
 	receiveID := string(unpadded[msgEnd:])
-	if c.corpID != "" && receiveID != c.corpID {
-		return nil, fmt.Errorf("wecom corp_id mismatch: got %q", receiveID)
+	if !secutil.ConstantTimeEqual(receiveID, c.corpID) {
+		return nil, errors.New("wecom corp_id mismatch")
 	}
 
 	msg := make([]byte, msgLen)
 	copy(msg, unpadded[msgStart:msgEnd])
 	return msg, nil
-}
-
-func pkcs7Pad(data []byte, blockSize int) []byte {
-	padLen := blockSize - (len(data) % blockSize)
-	if padLen == 0 {
-		padLen = blockSize
-	}
-	out := make([]byte, len(data)+padLen)
-	copy(out, data)
-	for i := len(data); i < len(out); i++ {
-		out[i] = byte(padLen)
-	}
-	return out
-}
-
-func pkcs7Unpad(data []byte, blockSize int) ([]byte, error) {
-	if len(data) == 0 {
-		return nil, errors.New("empty padded payload")
-	}
-	padLen := int(data[len(data)-1])
-	if padLen < 1 || padLen > blockSize || padLen > len(data) {
-		return nil, errors.New("invalid pkcs7 padding length")
-	}
-	for i := len(data) - padLen; i < len(data); i++ {
-		if data[i] != byte(padLen) {
-			return nil, errors.New("invalid pkcs7 padding byte")
-		}
-	}
-	return data[:len(data)-padLen], nil
 }

@@ -102,3 +102,45 @@ func TestChatTimeout(t *testing.T) {
 		t.Fatal("expected timeout error")
 	}
 }
+
+func TestChatSanitizesURLErrorAndRejectsMalformedResponses(t *testing.T) {
+	// URL credentials must never appear in transport error strings.
+	badClient := NewClient("http://user:DIFY_URL_SECRET@127.0.0.1:1/v1?api_key=DIFY_QS_SECRET", "k", WithTimeout(50*time.Millisecond))
+	_, err := badClient.Chat(context.Background(), ChatRequest{Query: "hi", User: "u1"})
+	if err == nil {
+		t.Fatal("expected connection error")
+	}
+	if strings.Contains(err.Error(), "DIFY_URL_SECRET") || strings.Contains(err.Error(), "DIFY_QS_SECRET") {
+		t.Fatalf("URL credentials leaked in dify error: %v", err)
+	}
+
+	// Malformed 200 responses must never succeed silently.
+	malformedBodies := []string{
+		"",
+		"<html>502 Bad Gateway</html>",
+		`{"answer":"ok"} trailing`,
+		`{"answer":"   "}`,
+	}
+	for _, body := range malformedBodies {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(body))
+		}))
+		c := NewClient(srv.URL, "k", WithHTTPClient(srv.Client()))
+		_, err := c.Chat(context.Background(), ChatRequest{Query: "q", User: "u1"})
+		srv.Close()
+		if err == nil {
+			t.Fatalf("expected error for malformed 200 body %q", body)
+		}
+	}
+
+	// Nil receiver guards.
+	var nilAPI *APIError
+	if nilAPI.Error() != "<nil>" {
+		t.Fatalf("nil APIError.Error() = %q", nilAPI.Error())
+	}
+	var nilClient *Client
+	if _, err := nilClient.Chat(context.Background(), ChatRequest{Query: "q"}); err == nil {
+		t.Fatal("expected error from nil Client")
+	}
+}

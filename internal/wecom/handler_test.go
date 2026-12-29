@@ -3,7 +3,10 @@ package wecom
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -11,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +26,7 @@ import (
 	"github.com/wuzixian/enterprise-ai-starter/internal/dedup"
 	"github.com/wuzixian/enterprise-ai-starter/internal/dify"
 	"github.com/wuzixian/enterprise-ai-starter/internal/n8n"
+	"github.com/wuzixian/enterprise-ai-starter/internal/secutil"
 )
 
 func testEncodingAESKey() string {
@@ -30,9 +35,22 @@ func testEncodingAESKey() string {
 	return strings.TrimRight(base64.StdEncoding.EncodeToString(raw), "=")
 }
 
-func TestWeComCryptoRoundTripAndValidation(t *testing.T) {
+func fixedClock(unixSec int64) func() time.Time {
+	return func() time.Time { return time.Unix(unixSec, 0) }
+}
+
+func TestWeComCryptoRoundTripAndSecurityBoundaries(t *testing.T) {
 	const corpID = "ww_demo_corp_01"
 	aesKey := testEncodingAESKey()
+
+	// Empty CorpID must be rejected.
+	if _, err := NewCipher("", aesKey); err == nil {
+		t.Fatal("expected error for empty corpID")
+	}
+	// Whitespace inside AES key must be rejected.
+	if _, err := NewCipher(corpID, strings.Repeat("a", 42)+"\n"); err == nil {
+		t.Fatal("expected error for AES key containing newline")
+	}
 
 	c, err := NewCipher(corpID, aesKey)
 	if err != nil {
@@ -53,10 +71,33 @@ func TestWeComCryptoRoundTripAndValidation(t *testing.T) {
 		t.Fatalf("decrypted = %q, want %q", dec, plain)
 	}
 
-	// Wrong CorpID must fail verification.
+	// Wrong CorpID must fail verification without leaking raw CorpID.
 	otherCorp, _ := NewCipher("ww_other_corp", aesKey)
 	if _, err := otherCorp.Decrypt(enc); err == nil {
 		t.Fatal("expected corp_id mismatch error")
+	}
+
+	// Truncated / misaligned ciphertext must fail cleanly.
+	if _, err := c.Decrypt(base64.StdEncoding.EncodeToString(make([]byte, 16))); err == nil {
+		t.Fatal("expected error on <32 byte ciphertext")
+	}
+
+	// Tampered padding / ciphertext must fail cleanly.
+	rawCT, _ := base64.StdEncoding.DecodeString(enc)
+	rawCT[len(rawCT)-1] ^= 0xff
+	if _, err := c.Decrypt(base64.StdEncoding.EncodeToString(rawCT)); err == nil {
+		t.Fatal("expected error on tampered ciphertext padding")
+	}
+
+	// Crafted huge embedded msgLen (0xffffffff) must fail without panic or overflow.
+	crafted := make([]byte, 20)
+	binary.BigEndian.PutUint32(crafted[16:20], 0xffffffff)
+	padded, _ := secutil.PKCS7Pad(crafted, pkcs7BlockSize)
+	blk, _ := aes.NewCipher(c.aesKey)
+	ct := make([]byte, len(padded))
+	cipher.NewCBCEncrypter(blk, c.aesKey[:aes.BlockSize]).CryptBlocks(ct, padded)
+	if _, err := c.Decrypt(base64.StdEncoding.EncodeToString(ct)); err == nil {
+		t.Fatal("expected error on crafted oversized embedded msgLen")
 	}
 
 	// Signature verification.
@@ -74,9 +115,17 @@ type mockDify struct {
 	calls int
 	resp  *dify.ChatResponse
 	err   error
+	delay time.Duration
 }
 
 func (m *mockDify) Chat(ctx context.Context, req dify.ChatRequest) (*dify.ChatResponse, error) {
+	if m.delay > 0 {
+		select {
+		case <-time.After(m.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	m.mu.Lock()
 	m.calls++
 	m.mu.Unlock()
@@ -117,7 +166,7 @@ func TestWeComURLVerifyAndPostCallbackFlow(t *testing.T) {
 	cfg.WeComToken = "wecom-verify-token"
 	cfg.WeComEncodingAESKey = testEncodingAESKey()
 
-	cipher, err := NewCipher(cfg.WeComCorpID, cfg.WeComEncodingAESKey)
+	ciph, err := NewCipher(cfg.WeComCorpID, cfg.WeComEncodingAESKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,17 +179,19 @@ func TestWeComURLVerifyAndPostCallbackFlow(t *testing.T) {
 	n8 := &mockN8n{}
 	msgr := &mockWeComMessenger{}
 
-	h, err := NewHandler(cfg, cache, pool, df, n8, msgr, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	const nowSec = int64(1730000100)
+	h, err := NewHandler(cfg, cache, pool, df, n8, msgr,
+		slog.New(slog.NewTextHandler(io.Discard, nil)), WithClock(fixedClock(nowSec)))
 	if err != nil {
 		t.Fatalf("NewHandler error: %v", err)
 	}
 
 	// 1. GET URL verification challenge.
-	encEcho, err := cipher.Encrypt([]byte("echo-challenge-888"))
+	encEcho, err := ciph.Encrypt([]byte("echo-challenge-888"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts, nonce := "1730000100", "n12345"
+	ts, nonce := strconv.FormatInt(nowSec, 10), "n12345"
 	echoSig := ComputeSignature(cfg.WeComToken, ts, nonce, encEcho)
 	q := url.Values{
 		"msg_signature": {echoSig},
@@ -155,6 +206,20 @@ func TestWeComURLVerifyAndPostCallbackFlow(t *testing.T) {
 		t.Fatalf("GET verify got status=%d body=%q, want 200 echo-challenge-888", getRec.Code, getRec.Body.String())
 	}
 
+	// 1b. Stale timestamp replay on GET verify must return 401.
+	staleTS := strconv.FormatInt(nowSec-600, 10)
+	staleQ := url.Values{
+		"msg_signature": {ComputeSignature(cfg.WeComToken, staleTS, nonce, encEcho)},
+		"timestamp":     {staleTS},
+		"nonce":         {nonce},
+		"echostr":       {encEcho},
+	}
+	staleRec := httptest.NewRecorder()
+	h.ServeHTTP(staleRec, httptest.NewRequest(http.MethodGet, "/webhooks/wecom?"+staleQ.Encode(), nil))
+	if staleRec.Code != http.StatusUnauthorized {
+		t.Fatalf("stale GET verify status = %d, want 401", staleRec.Code)
+	}
+
 	// 2. POST encrypted text callback + duplicate retry.
 	innerXML := `<xml>
 		<ToUserName><![CDATA[ww_corp_test]]></ToUserName>
@@ -165,7 +230,7 @@ func TestWeComURLVerifyAndPostCallbackFlow(t *testing.T) {
 		<MsgId>9988776655</MsgId>
 		<AgentID>1000008</AgentID>
 	</xml>`
-	encMsg, err := cipher.Encrypt([]byte(innerXML))
+	encMsg, err := ciph.Encrypt([]byte(innerXML))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +265,7 @@ func TestWeComURLVerifyAndPostCallbackFlow(t *testing.T) {
 		<MsgId>9988776656</MsgId>
 		<AgentID>1000008</AgentID>
 	</xml>`
-	encEsc, _ := cipher.Encrypt([]byte(escXML))
+	encEsc, _ := ciph.Encrypt([]byte(escXML))
 	escOuter, _ := xml.Marshal(encryptedXML{ToUserName: cfg.WeComCorpID, Encrypt: encEsc})
 	escQ := url.Values{
 		"msg_signature": {ComputeSignature(cfg.WeComToken, ts, nonce, encEsc)},
@@ -239,21 +304,73 @@ func TestWeComURLVerifyAndPostCallbackFlow(t *testing.T) {
 	msgr.mu.Unlock()
 }
 
-func TestWeComDifyErrorEscalationAndAPIClient(t *testing.T) {
+func TestWeComXMLHardeningAndOversizedBody(t *testing.T) {
+	cfg, _ := config.Load(nil, nil)
+	cfg.WeComCorpID = "ww_xml"
+	cfg.WeComToken = "tok"
+	cfg.WeComEncodingAESKey = testEncodingAESKey()
+
+	cache := dedup.New(time.Minute, 100, dedup.WithCleanupInterval(0))
+	defer cache.Close()
+	pool := bridge.NewPool(1, 4, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer func() { _ = pool.Shutdown(context.Background()) }()
+
+	const nowSec = int64(1730000300)
+	h, err := NewHandler(cfg, cache, pool, &mockDify{}, &mockN8n{}, &mockWeComMessenger{},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), WithClock(fixedClock(nowSec)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ts := strconv.FormatInt(nowSec, 10)
+	q := url.Values{"msg_signature": {"sig"}, "timestamp": {ts}, "nonce": {"n"}}
+
+	// 1. DOCTYPE / ENTITY injection (both with entity reference and pure DOCTYPE) must be rejected with 400.
+	xxeXML := `<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe "boom">]><xml><Encrypt>&xxe;</Encrypt></xml>`
+	recXXE := httptest.NewRecorder()
+	h.ServeHTTP(recXXE, httptest.NewRequest(http.MethodPost, "/webhooks/wecom?"+q.Encode(), strings.NewReader(xxeXML)))
+	if recXXE.Code != http.StatusBadRequest {
+		t.Fatalf("XXE/DOCTYPE status = %d, want 400", recXXE.Code)
+	}
+	var dst encryptedXML
+	if err := decodeSafeXML([]byte(`<!DOCTYPE foo><xml><Encrypt>abc</Encrypt></xml>`), &dst); err == nil {
+		t.Fatal("expected error for XML containing DOCTYPE directive")
+	}
+
+	// 2. Oversized body (> 1 MiB) must be rejected with 413.
+	hugeBody := bytes.Repeat([]byte("A"), maxCallbackBodyBytes+64)
+	recHuge := httptest.NewRecorder()
+	h.ServeHTTP(recHuge, httptest.NewRequest(http.MethodPost, "/webhooks/wecom?"+q.Encode(), bytes.NewReader(hugeBody)))
+	if recHuge.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body status = %d, want 413", recHuge.Code)
+	}
+
+	// 3. Trailing XML elements must be rejected.
+	if err := decodeSafeXML([]byte(`<xml><Encrypt>abc</Encrypt></xml><extra/>`), &dst); err == nil {
+		t.Fatal("expected error for trailing XML element")
+	}
+}
+
+func TestWeComDifyErrorEscalationAndAPIClientSecretScrubbing(t *testing.T) {
 	var tokenCalls atomic.Int32
 	var sendCalls atomic.Int32
+	var returnHTML atomic.Bool
 
 	wecomAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/cgi-bin/gettoken":
 			tokenCalls.Add(1)
-			_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","access_token":"wc-tok","expires_in":7200}`))
+			_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","access_token":"wc-tok-secret","expires_in":7200}`))
 		case "/cgi-bin/message/send":
-			if r.URL.Query().Get("access_token") != "wc-tok" {
+			if r.URL.Query().Get("access_token") != "wc-tok-secret" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
 			sendCalls.Add(1)
+			if returnHTML.Load() {
+				_, _ = w.Write([]byte(`<html>proxy error</html>`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -265,11 +382,11 @@ func TestWeComDifyErrorEscalationAndAPIClient(t *testing.T) {
 	cfg.WeComBaseURL = wecomAPI.URL
 	cfg.WeComCorpID = "ww_corp_err"
 	cfg.WeComAgentID = 1000009
-	cfg.WeComSecret = "wc-secret"
+	cfg.WeComSecret = "SUPER_SECRET_WECOM_CORPSECRET"
 	cfg.WeComToken = "wc-tok"
 	cfg.WeComEncodingAESKey = testEncodingAESKey()
 
-	cipher, _ := NewCipher(cfg.WeComCorpID, cfg.WeComEncodingAESKey)
+	ciph, _ := NewCipher(cfg.WeComCorpID, cfg.WeComEncodingAESKey)
 	cache := dedup.New(time.Minute, 100, dedup.WithCleanupInterval(0))
 	defer cache.Close()
 	pool := bridge.NewPool(2, 8, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -278,15 +395,17 @@ func TestWeComDifyErrorEscalationAndAPIClient(t *testing.T) {
 	n8 := &mockN8n{}
 	apiClient := NewAPIClient(cfg.WeComBaseURL, cfg.WeComCorpID, cfg.WeComSecret, cfg.WeComAgentID, wecomAPI.Client())
 
-	h, err := NewHandler(cfg, cache, pool, df, n8, apiClient, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	const nowSec = int64(1730000200)
+	h, err := NewHandler(cfg, cache, pool, df, n8, apiClient,
+		slog.New(slog.NewTextHandler(io.Discard, nil)), WithClock(fixedClock(nowSec)))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	innerXML := `<xml><ToUserName>ww_corp_err</ToUserName><FromUserName>wangwu</FromUserName><CreateTime>1730000200</CreateTime><MsgType>text</MsgType><Content>查询合同审批</Content><MsgId>556677</MsgId></xml>`
-	enc, _ := cipher.Encrypt([]byte(innerXML))
+	enc, _ := ciph.Encrypt([]byte(innerXML))
 	outer, _ := xml.Marshal(encryptedXML{ToUserName: cfg.WeComCorpID, Encrypt: enc})
-	ts, nonce := "1730000200", "abc"
+	ts, nonce := strconv.FormatInt(nowSec, 10), "abc"
 	q := url.Values{
 		"msg_signature": {ComputeSignature(cfg.WeComToken, ts, nonce, enc)},
 		"timestamp":     {ts},
@@ -312,4 +431,20 @@ func TestWeComDifyErrorEscalationAndAPIClient(t *testing.T) {
 		t.Fatalf("expected dify_error escalation, got %+v", n8.events)
 	}
 	n8.mu.Unlock()
+
+	// Non-JSON 200 response from WeCom must fail (no silent success).
+	returnHTML.Store(true)
+	if err := apiClient.SendText(context.Background(), "wangwu", "hello"); err == nil {
+		t.Fatal("expected error on non-JSON 200 response")
+	}
+
+	// Transport error during gettoken must scrub corpsecret from *url.Error.
+	deadClient := NewAPIClient("http://127.0.0.1:1", "ww_corp_err", "SUPER_SECRET_WECOM_CORPSECRET", 1000009, &http.Client{Timeout: 40 * time.Millisecond})
+	err = deadClient.SendText(context.Background(), "wangwu", "hello")
+	if err == nil {
+		t.Fatal("expected transport error from unreachable WeCom API")
+	}
+	if strings.Contains(err.Error(), "SUPER_SECRET_WECOM_CORPSECRET") {
+		t.Fatalf("WeCom corpsecret leaked into error: %v", err)
+	}
 }

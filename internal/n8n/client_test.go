@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -86,5 +87,48 @@ func TestTriggerNotConfigured(t *testing.T) {
 	client := NewClient("", "")
 	if err := client.Trigger(context.Background(), EscalationEvent{}); !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("expected ErrNotConfigured, got %v", err)
+	}
+}
+
+func TestTriggerStopsOnParentDeadlineAndSanitizesURLErrors(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		time.Sleep(80 * time.Millisecond)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, "sec", WithHTTPClient(srv.Client()), WithMaxRetries(5), WithBaseBackoff(0))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+
+	err := client.Trigger(ctx, EscalationEvent{EventID: "e-deadline", Query: "q"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if attempts.Load() != 1 {
+		t.Fatalf("expected no retry after parent context deadline, got %d attempts", attempts.Load())
+	}
+
+	// Ensure URL query secrets never leak in error messages.
+	badClient := NewClient("http://user:N8N_PASS@127.0.0.1:1/webhook?token=N8N_QS_SECRET", "sec", WithTimeout(40*time.Millisecond), WithMaxRetries(0))
+	err = badClient.Trigger(context.Background(), EscalationEvent{EventID: "e-scrub", Query: "q"})
+	if err == nil {
+		t.Fatal("expected error for unreachable webhook")
+	}
+	if strings.Contains(err.Error(), "N8N_PASS") || strings.Contains(err.Error(), "N8N_QS_SECRET") {
+		t.Fatalf("webhook URL secret leaked into error: %v", err)
+	}
+
+	// Uppercase hex signature verification.
+	sig := strings.ToUpper(ComputeSignature("sec", []byte("body")))
+	if !VerifySignature("sec", []byte("body"), sig) {
+		t.Fatal("expected case-insensitive hex signature verification to succeed")
+	}
+
+	var nilClient *Client
+	if err := nilClient.Trigger(context.Background(), EscalationEvent{}); err == nil {
+		t.Fatal("expected error from nil Client")
 	}
 }

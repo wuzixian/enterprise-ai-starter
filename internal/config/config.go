@@ -1,18 +1,29 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wuzixian/enterprise-ai-starter/internal/secutil"
 )
 
-const redactedValue = "[REDACTED]"
+const (
+	redactedValue      = "[REDACTED]"
+	maxWorkerCount     = 1024
+	maxQueueSize       = 100000
+	maxDedupEntries    = 1000000
+	maxN8nRetriesLimit = 10
+)
 
 // DefaultEscalationKeywords defines the default triggers that route a conversation
 // directly to human support via n8n.
@@ -128,6 +139,8 @@ func Load(args []string, getenv func(string) string) (*Config, error) {
 	cfg.FeishuBaseURL = strings.TrimRight(strings.TrimSpace(cfg.FeishuBaseURL), "/")
 	cfg.WeComBaseURL = strings.TrimRight(strings.TrimSpace(cfg.WeComBaseURL), "/")
 	cfg.N8nWebhookURL = strings.TrimSpace(cfg.N8nWebhookURL)
+	cfg.WeComCorpID = strings.TrimSpace(cfg.WeComCorpID)
+	cfg.WeComEncodingAESKey = strings.TrimSpace(cfg.WeComEncodingAESKey)
 
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -243,35 +256,95 @@ func applyEnv(cfg *Config, getenv func(string) string) error {
 
 // Validate checks configuration bounds and invariants.
 func (c *Config) Validate() error {
+	if c == nil {
+		return errors.New("config must not be nil")
+	}
 	if strings.TrimSpace(c.ListenAddr) == "" {
 		return errors.New("listen address must not be empty")
+	}
+	if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
+		return fmt.Errorf("invalid listen address %q: %w", c.ListenAddr, err)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.LogLevel)) {
+	case "", "debug", "info", "warn", "warning", "error":
+	default:
+		return fmt.Errorf("invalid log level %q", c.LogLevel)
 	}
 	if c.ShutdownTimeout <= 0 {
 		return errors.New("shutdown timeout must be positive")
 	}
+	if err := validateHTTPURL("dify base url", c.DifyBaseURL, true); err != nil {
+		return err
+	}
 	if c.DifyTimeout <= 0 {
 		return errors.New("dify timeout must be positive")
+	}
+	if err := validateHTTPURL("n8n webhook url", c.N8nWebhookURL, false); err != nil {
+		return err
 	}
 	if c.N8nTimeout <= 0 {
 		return errors.New("n8n timeout must be positive")
 	}
-	if c.N8nMaxRetries < 0 {
-		return errors.New("n8n max retries must be >= 0")
+	if c.N8nMaxRetries < 0 || c.N8nMaxRetries > maxN8nRetriesLimit {
+		return fmt.Errorf("n8n max retries must be between 0 and %d", maxN8nRetriesLimit)
 	}
-	if c.WorkerCount <= 0 {
-		return errors.New("worker count must be positive")
+	if err := validateHTTPURL("feishu base url", c.FeishuBaseURL, true); err != nil {
+		return err
 	}
-	if c.QueueSize <= 0 {
-		return errors.New("queue size must be positive")
+	if err := validateHTTPURL("wecom base url", c.WeComBaseURL, true); err != nil {
+		return err
+	}
+	if c.WeComAgentID < 0 {
+		return errors.New("wecom agent id must be >= 0")
+	}
+	if c.WorkerCount <= 0 || c.WorkerCount > maxWorkerCount {
+		return fmt.Errorf("worker count must be between 1 and %d", maxWorkerCount)
+	}
+	if c.QueueSize <= 0 || c.QueueSize > maxQueueSize {
+		return fmt.Errorf("queue size must be between 1 and %d", maxQueueSize)
 	}
 	if c.DedupTTL <= 0 {
 		return errors.New("dedup ttl must be positive")
 	}
-	if c.DedupMaxEntries <= 0 {
-		return errors.New("dedup max entries must be positive")
+	if c.DedupMaxEntries <= 0 || c.DedupMaxEntries > maxDedupEntries {
+		return fmt.Errorf("dedup max entries must be between 1 and %d", maxDedupEntries)
 	}
-	if c.WeComEncodingAESKey != "" && len(c.WeComEncodingAESKey) != 43 {
-		return fmt.Errorf("wecom encoding aes key must be 43 characters, got %d", len(c.WeComEncodingAESKey))
+	if c.WeComEncodingAESKey != "" {
+		if err := validateWeComAESKey(c.WeComEncodingAESKey); err != nil {
+			return err
+		}
+		if strings.TrimSpace(c.WeComCorpID) == "" {
+			return errors.New("wecom corp id is required when wecom encoding aes key is configured")
+		}
+	}
+	return nil
+}
+
+func validateHTTPURL(name, raw string, required bool) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		if required {
+			return fmt.Errorf("%s must not be empty", name)
+		}
+		return nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%s must be a valid http(s) URL", name)
+	}
+	return nil
+}
+
+func validateWeComAESKey(key string) error {
+	if len(key) != 43 {
+		return fmt.Errorf("wecom encoding aes key must be 43 characters, got %d", len(key))
+	}
+	if strings.ContainsAny(key, " \t\r\n") {
+		return errors.New("wecom encoding aes key must not contain whitespace")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(key + "=")
+	if err != nil || len(decoded) != 32 {
+		return errors.New("wecom encoding aes key must decode to 32 bytes")
 	}
 	return nil
 }
@@ -308,26 +381,26 @@ func (c *Config) MatchEscalationKeyword(text string) (string, bool) {
 	return "", false
 }
 
-// LogValue implements slog.LogValuer and redacts all secret fields so credentials
-// never appear in structured logs.
+// LogValue implements slog.LogValuer and redacts all secret fields and URL credentials
+// so credentials never appear in structured logs.
 func (c Config) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("listen_addr", c.ListenAddr),
 		slog.String("log_level", c.LogLevel),
 		slog.Duration("shutdown_timeout", c.ShutdownTimeout),
-		slog.String("dify_base_url", c.DifyBaseURL),
+		slog.String("dify_base_url", secutil.SanitizeURL(c.DifyBaseURL)),
 		slog.String("dify_api_key", redact(c.DifyAPIKey)),
 		slog.Duration("dify_timeout", c.DifyTimeout),
-		slog.String("n8n_webhook_url", c.N8nWebhookURL),
+		slog.String("n8n_webhook_url", secutil.SanitizeURL(c.N8nWebhookURL)),
 		slog.String("n8n_webhook_secret", redact(c.N8nWebhookSecret)),
 		slog.Duration("n8n_timeout", c.N8nTimeout),
 		slog.Int("n8n_max_retries", c.N8nMaxRetries),
-		slog.String("feishu_base_url", c.FeishuBaseURL),
+		slog.String("feishu_base_url", secutil.SanitizeURL(c.FeishuBaseURL)),
 		slog.String("feishu_app_id", c.FeishuAppID),
 		slog.String("feishu_app_secret", redact(c.FeishuAppSecret)),
 		slog.String("feishu_verification_token", redact(c.FeishuVerificationToken)),
 		slog.String("feishu_encrypt_key", redact(c.FeishuEncryptKey)),
-		slog.String("wecom_base_url", c.WeComBaseURL),
+		slog.String("wecom_base_url", secutil.SanitizeURL(c.WeComBaseURL)),
 		slog.String("wecom_corp_id", c.WeComCorpID),
 		slog.Int("wecom_agent_id", c.WeComAgentID),
 		slog.String("wecom_secret", redact(c.WeComSecret)),

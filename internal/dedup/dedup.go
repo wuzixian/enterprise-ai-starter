@@ -83,13 +83,14 @@ func New(ttl time.Duration, maxEntries int, opts ...Option) *Cache {
 // It returns true if key was already seen and has not expired.
 // Otherwise it records key with the configured TTL and returns false.
 func (c *Cache) SeenOrAdd(key string) bool {
-	if key == "" {
+	if c == nil || key == "" {
 		return false
 	}
 
-	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Sample the clock under lock so entries append in strict monotonic expiration order.
+	now := c.now()
 
 	if elem, ok := c.entries[key]; ok {
 		ent := elem.Value.(*entry)
@@ -126,7 +127,7 @@ func (c *Cache) SeenOrAdd(key string) bool {
 // Delete removes a key from the cache (for example, to roll back deduplication
 // when downstream async enqueue fails and a platform retry is desired).
 func (c *Cache) Delete(key string) {
-	if key == "" {
+	if c == nil || key == "" {
 		return
 	}
 	c.mu.Lock()
@@ -139,6 +140,9 @@ func (c *Cache) Delete(key string) {
 // Len returns the number of entries currently stored (excluding expired entries
 // swept on inspection).
 func (c *Cache) Len() int {
+	if c == nil {
+		return 0
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.evictExpiredLocked(c.now())
@@ -147,6 +151,9 @@ func (c *Cache) Len() int {
 
 // SweepExpired immediately removes all expired entries and returns the count evicted.
 func (c *Cache) SweepExpired() int {
+	if c == nil {
+		return 0
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.evictExpiredLocked(c.now())
@@ -154,6 +161,9 @@ func (c *Cache) SweepExpired() int {
 
 // Close stops the background cleanup goroutine and waits for it to exit.
 func (c *Cache) Close() {
+	if c == nil {
+		return
+	}
 	c.stopOnce.Do(func() {
 		close(c.stopCh)
 	})

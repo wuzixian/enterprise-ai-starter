@@ -36,10 +36,16 @@ func run() error {
 	}))
 	slog.SetDefault(logger)
 
-	logger.Info("starting enterprise-ai-bridge", slog.Any("config", *cfg))
+	logger.Info("[Bridge] starting enterprise-ai-bridge", slog.Any("config", *cfg))
 
 	dedupCache := dedup.New(cfg.DedupTTL, cfg.DedupMaxEntries)
 	pool := bridge.NewPool(cfg.WorkerCount, cfg.QueueSize, logger)
+	cleanupResources := func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		defer cancel()
+		_ = pool.Shutdown(shutdownCtx)
+		dedupCache.Close()
+	}
 
 	difyClient := dify.NewClient(
 		cfg.DifyBaseURL,
@@ -56,7 +62,7 @@ func run() error {
 	feishuHandler := feishu.NewHandler(cfg, dedupCache, pool, difyClient, n8nClient, nil, logger)
 	wecomHandler, err := wecom.NewHandler(cfg, dedupCache, pool, difyClient, n8nClient, nil, logger)
 	if err != nil {
-		dedupCache.Close()
+		cleanupResources()
 		return fmt.Errorf("init wecom handler: %w", err)
 	}
 
@@ -79,9 +85,10 @@ func run() error {
 
 	select {
 	case err := <-errCh:
+		cleanupResources()
 		return err
 	case <-sigCtx.Done():
-		logger.Info("shutdown signal received")
+		logger.Info("[Bridge] shutdown signal received")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
@@ -90,7 +97,7 @@ func run() error {
 		if err := <-errCh; err != nil {
 			return err
 		}
-		logger.Info("enterprise-ai-bridge exited cleanly")
+		logger.Info("[Bridge] enterprise-ai-bridge exited cleanly")
 		return nil
 	}
 }

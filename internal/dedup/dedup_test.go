@@ -116,3 +116,19 @@ func TestBackgroundCleanupAndConcurrency(t *testing.T) {
 		t.Fatalf("expected background cleanup to evict expired entries, Len = %d", c.Len())
 	}
 }
+
+func TestNilCacheAndIdempotentClose(t *testing.T) {
+	var nilCache *Cache
+	if nilCache.SeenOrAdd("k") {
+		t.Fatal("nil cache SeenOrAdd should return false")
+	}
+	nilCache.Delete("k")
+	if nilCache.Len() != 0 || nilCache.SweepExpired() != 0 {
+		t.Fatal("nil cache Len/SweepExpired should return 0")
+	}
+	nilCache.Close()
+
+	c := New(time.Minute, 10, WithCleanupInterval(10*time.Millisecond))
+	c.Close()
+	c.Close() // must not panic or block
+}

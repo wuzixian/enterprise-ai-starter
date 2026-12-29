@@ -9,10 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/wuzixian/enterprise-ai-starter/internal/secutil"
 )
 
 const (
@@ -22,6 +23,7 @@ const (
 	defaultTimeout          = 10 * time.Second
 	defaultMaxRetries       = 2
 	defaultBaseBackoff      = 200 * time.Millisecond
+	maxRetryBackoff         = 10 * time.Second
 	defaultMaxResponseBytes = 64 << 10 // 64 KiB
 )
 
@@ -73,7 +75,7 @@ func WithMaxRetries(n int) Option {
 	}
 }
 
-// WithBaseBackoff sets the initial retry backoff duration (doubles per attempt).
+// WithBaseBackoff sets the initial retry backoff duration (doubles per attempt, capped at 10s).
 func WithBaseBackoff(d time.Duration) Option {
 	return func(c *Client) {
 		if d >= 0 {
@@ -114,6 +116,12 @@ func NewClient(webhookURL, secret string, opts ...Option) *Client {
 
 // Trigger sends an escalation event to the configured n8n webhook.
 func (c *Client) Trigger(ctx context.Context, event EscalationEvent) error {
+	if c == nil {
+		return errors.New("n8n client is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if c.webhookURL == "" {
 		return ErrNotConfigured
 	}
@@ -133,11 +141,19 @@ func (c *Client) Trigger(ctx context.Context, event EscalationEvent) error {
 
 	var lastErr error
 	attempts := c.maxRetries + 1
+	backoff := c.baseBackoff
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
-			backoff := c.baseBackoff << (attempt - 1)
 			if err := sleepWithContext(ctx, backoff); err != nil {
 				return fmt.Errorf("n8n retry cancelled: %w", err)
+			}
+			// Double without bit-shift overflow, capped at maxRetryBackoff.
+			if backoff > 0 {
+				if backoff > maxRetryBackoff/2 {
+					backoff = maxRetryBackoff
+				} else {
+					backoff *= 2
+				}
 			}
 		}
 
@@ -156,7 +172,7 @@ func (c *Client) Trigger(ctx context.Context, event EscalationEvent) error {
 func (c *Client) doOnce(ctx context.Context, payload []byte, sig string) (retryable bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.webhookURL, bytes.NewReader(payload))
 	if err != nil {
-		return false, fmt.Errorf("build n8n request: %w", err)
+		return false, fmt.Errorf("build n8n request: %w", secutil.SanitizeError(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if sig != "" {
@@ -165,21 +181,22 @@ func (c *Client) doOnce(ctx context.Context, payload []byte, sig string) (retrya
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return false, err
+		// Stop retrying immediately if the caller's own context expired or was cancelled.
+		if ctx.Err() != nil {
+			return false, ctx.Err()
 		}
-		return true, fmt.Errorf("post n8n webhook: %w", err)
+		return true, fmt.Errorf("post n8n webhook: %w", secutil.SanitizeError(err))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, defaultMaxResponseBytes))
+	body, readErr := secutil.ReadLimited(resp.Body, defaultMaxResponseBytes)
 	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
 		return false, nil
 	}
 
-	snippet := strings.TrimSpace(string(body))
-	if len(snippet) > 256 {
-		snippet = snippet[:256] + "..."
+	snippet := secutil.TruncateSnippet(string(body), 256)
+	if readErr != nil && !errors.Is(readErr, secutil.ErrBodyTooLarge) && snippet == "" {
+		snippet = readErr.Error()
 	}
 	statusErr := fmt.Errorf("n8n webhook returned status %d: %s", resp.StatusCode, snippet)
 
@@ -202,7 +219,8 @@ func VerifySignature(secret string, payload []byte, sigHeader string) bool {
 		return false
 	}
 	expected := ComputeSignature(secret, payload)
-	return hmac.Equal([]byte(expected), []byte(strings.TrimSpace(sigHeader)))
+	actual := strings.ToLower(strings.TrimSpace(sigHeader))
+	return secutil.ConstantTimeEqual(expected, actual)
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

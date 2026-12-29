@@ -20,6 +20,8 @@ COPY --from=builder /out/enterprise-ai-bridge /usr/local/bin/enterprise-ai-bridg
 
 USER appuser
 
+ENV BRIDGE_LISTEN_ADDR=0.0.0.0:8090
+
 EXPOSE 8090
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

@@ -43,7 +43,7 @@ func TestHealthzPanicRecoverAndRedactedLogs(t *testing.T) {
 		}),
 		Logger: logger,
 	})
-	defer srv.Shutdown(context.Background())
+	defer func() { _ = srv.Shutdown(context.Background()) }()
 
 	// 1. /healthz
 	rec := httptest.NewRecorder()
@@ -67,7 +67,7 @@ func TestHealthzPanicRecoverAndRedactedLogs(t *testing.T) {
 	recWeCom := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(recWeCom, httptest.NewRequest(
 		http.MethodGet,
-		"/webhooks/wecom?msg_signature=TOPSECRET_SIG&echostr=TOPSECRET_ECHO&timestamp=12345&nonce=abc",
+		"/webhooks/wecom?msg_signature=TOPSECRET_SIG&echostr=TOPSECRET_ECHO&auth_token=TOPSECRET_AUTH&timestamp=12345&nonce=abc",
 		nil,
 	))
 	if recWeCom.Code != http.StatusOK {
@@ -75,12 +75,59 @@ func TestHealthzPanicRecoverAndRedactedLogs(t *testing.T) {
 	}
 
 	logs := logBuf.String()
-	if strings.Contains(logs, "TOPSECRET_SIG") || strings.Contains(logs, "TOPSECRET_ECHO") {
-		t.Fatalf("sensitive query parameters leaked into logs: %s", logs)
+	for _, secret := range []string{"TOPSECRET_SIG", "TOPSECRET_ECHO", "TOPSECRET_AUTH"} {
+		if strings.Contains(logs, secret) {
+			t.Fatalf("sensitive query parameter %q leaked into logs: %s", secret, logs)
+		}
 	}
 	if !strings.Contains(logs, "timestamp=12345") {
 		t.Fatalf("expected non-sensitive query params preserved in logs: %s", logs)
 	}
+	// Panicked request must also emit an access log with status=500.
+	if !strings.Contains(logs, `"status":500`) {
+		t.Fatalf("expected access log with status 500 for panicked request: %s", logs)
+	}
+}
+
+func TestRecoverMiddlewareProtectsWrittenHeadersAndRePanicsAbort(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+
+	srv := New(Dependencies{
+		ListenAddr: "127.0.0.1:0",
+		FeishuHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte("partial-body"))
+			panic("late panic after headers written")
+		}),
+		WeComHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			panic(http.ErrAbortHandler)
+		}),
+		Logger: logger,
+	})
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	// Late panic after headers written must not overwrite status or append 500 JSON.
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/webhooks/feishu", nil))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202 (already written)", rec.Code)
+	}
+	if rec.Body.String() != "partial-body" {
+		t.Fatalf("body corrupted after late panic: %q", rec.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), `"headers_written":true`) {
+		t.Fatalf("expected headers_written=true in panic log: %s", logBuf.String())
+	}
+
+	// http.ErrAbortHandler must be re-panicked per net/http contract.
+	defer func() {
+		r := recover()
+		if r != http.ErrAbortHandler {
+			t.Fatalf("expected http.ErrAbortHandler re-panic, got %v", r)
+		}
+	}()
+	srv.Handler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/webhooks/wecom", nil))
 }
 
 type slowDifyClient struct {
@@ -154,7 +201,7 @@ func TestServerAsyncFlowAndGracefulShutdownDrainsPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("POST /webhooks/feishu error: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200 immediately", resp.StatusCode)
 	}

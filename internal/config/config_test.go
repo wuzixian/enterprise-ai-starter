@@ -87,9 +87,19 @@ func TestValidateErrors(t *testing.T) {
 		args []string
 	}{
 		{"zero workers", []string{"-worker-count", "0"}},
+		{"excessive workers", []string{"-worker-count", "2048"}},
 		{"zero queue", []string{"-queue-size", "0"}},
+		{"excessive queue", []string{"-queue-size", "200000"}},
 		{"bad aes key length", []string{"-wecom-encoding-aes-key", "short"}},
+		{"aes key without corp id", []string{"-wecom-encoding-aes-key", strings.Repeat("a", 43)}},
+		{"aes key invalid base64", []string{"-wecom-corp-id", "ww_1", "-wecom-encoding-aes-key", strings.Repeat("!", 43)}},
 		{"negative retries", []string{"-n8n-max-retries", "-1"}},
+		{"excessive retries", []string{"-n8n-max-retries", "11"}},
+		{"invalid listen addr", []string{"-listen", "not-a-host-port"}},
+		{"invalid log level", []string{"-log-level", "verbose"}},
+		{"invalid dify url scheme", []string{"-dify-base-url", "ftp://dify.local/v1"}},
+		{"invalid n8n url", []string{"-n8n-webhook-url", "://bad-url"}},
+		{"negative wecom agent id", []string{"-wecom-agent-id", "-1"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -130,9 +140,9 @@ func TestLogValuerRedactsAllSecrets(t *testing.T) {
 
 	cfg := Config{
 		ListenAddr:              "127.0.0.1:8090",
-		DifyBaseURL:             "http://127.0.0.1:8080/v1",
+		DifyBaseURL:             "http://user:URL_DIFY_PASS@127.0.0.1:8080/v1?api_key=URL_DIFY_QS",
 		DifyAPIKey:              secrets[0],
-		N8nWebhookURL:           "http://127.0.0.1:5678/webhook/test",
+		N8nWebhookURL:           "http://127.0.0.1:5678/webhook/test?token=URL_N8N_QS#URL_FRAG",
 		N8nWebhookSecret:        secrets[1],
 		FeishuAppID:             "cli_public_id",
 		FeishuAppSecret:         secrets[2],
@@ -154,7 +164,8 @@ func TestLogValuerRedactsAllSecrets(t *testing.T) {
 	logger.Info("startup", slog.Any("config", cfg))
 
 	out := buf.String()
-	for _, s := range secrets {
+	urlSecrets := []string{"URL_DIFY_PASS", "URL_DIFY_QS", "URL_N8N_QS", "URL_FRAG"}
+	for _, s := range append(secrets, urlSecrets...) {
 		if strings.Contains(out, s) {
 			t.Fatalf("secret %q leaked into slog output: %s", s, out)
 		}

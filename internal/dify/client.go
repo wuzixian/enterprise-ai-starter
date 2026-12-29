@@ -6,10 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/wuzixian/enterprise-ai-starter/internal/secutil"
 )
 
 const (
@@ -29,8 +30,11 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
 	if e.Message != "" {
-		return fmt.Errorf("dify api error (status=%d, code=%s): %s", e.StatusCode, e.Code, e.Message).Error()
+		return fmt.Sprintf("dify api error (status=%d, code=%s): %s", e.StatusCode, e.Code, e.Message)
 	}
 	return fmt.Sprintf("dify api error (status=%d): %s", e.StatusCode, e.RawBody)
 }
@@ -113,6 +117,12 @@ func NewClient(baseURL, apiKey string, opts ...Option) *Client {
 
 // Chat sends a user query to Dify in blocking mode and returns the parsed answer.
 func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
+	if c == nil {
+		return nil, errors.New("dify client is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(c.baseURL) == "" {
 		return nil, errors.New("dify base url is not configured")
 	}
@@ -135,7 +145,7 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, erro
 	endpoint := c.baseURL + "/chat-messages"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("build dify request: %w", err)
+		return nil, fmt.Errorf("build dify request: %w", secutil.SanitizeError(err))
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if c.apiKey != "" {
@@ -144,23 +154,22 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, erro
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("send dify request: %w", err)
+		return nil, fmt.Errorf("send dify request: %w", secutil.SanitizeError(err))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
-	limited := io.LimitReader(resp.Body, c.maxResponseBytes+1)
-	body, err := io.ReadAll(limited)
+	body, err := secutil.ReadLimited(resp.Body, c.maxResponseBytes)
 	if err != nil {
+		if errors.Is(err, secutil.ErrBodyTooLarge) {
+			return nil, ErrResponseTooLarge
+		}
 		return nil, fmt.Errorf("read dify response: %w", err)
-	}
-	if int64(len(body)) > c.maxResponseBytes {
-		return nil, ErrResponseTooLarge
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		apiErr := &APIError{
 			StatusCode: resp.StatusCode,
-			RawBody:    truncateSnippet(string(body), 512),
+			RawBody:    secutil.TruncateSnippet(string(body), 512),
 		}
 		_ = json.Unmarshal(body, apiErr)
 		return nil, apiErr
@@ -174,12 +183,4 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, erro
 		return nil, errors.New("dify returned empty answer")
 	}
 	return &out, nil
-}
-
-func truncateSnippet(s string, maxLen int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + "..."
 }

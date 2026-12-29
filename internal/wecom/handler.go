@@ -21,12 +21,17 @@ import (
 	"github.com/wuzixian/enterprise-ai-starter/internal/dedup"
 	"github.com/wuzixian/enterprise-ai-starter/internal/dify"
 	"github.com/wuzixian/enterprise-ai-starter/internal/n8n"
+	"github.com/wuzixian/enterprise-ai-starter/internal/secutil"
 )
 
 const (
-	maxCallbackBodyBytes = 1 << 20 // 1 MiB
-	maxAPIResponseBytes  = 512 << 10
-	defaultAPITimeout    = 10 * time.Second
+	maxCallbackBodyBytes    = 1 << 20 // 1 MiB
+	maxEchoStrBytes         = 64 << 10
+	maxAPIResponseBytes     = 512 << 10
+	maxXMLDepth             = 32
+	maxXMLTokens            = 1000
+	defaultAPITimeout       = 10 * time.Second
+	defaultMaxTimestampSkew = 5 * time.Minute
 
 	escalationReplyText = "已为您转接人工客服并创建跟进工单，请稍候。"
 	fallbackReplyText   = "智能助手暂时异常，已为您自动提交人工工单，稍后将有同事联系您。"
@@ -47,16 +52,39 @@ type Messenger interface {
 	SendText(ctx context.Context, userID, text string) error
 }
 
+// HandlerOption customizes a WeCom Handler.
+type HandlerOption func(*Handler)
+
+// WithClock overrides the clock used for webhook replay timestamp checks.
+func WithClock(now func() time.Time) HandlerOption {
+	return func(h *Handler) {
+		if now != nil {
+			h.now = now
+		}
+	}
+}
+
+// WithMaxTimestampSkew overrides the allowed clock skew for WeCom timestamp parameters.
+func WithMaxTimestampSkew(d time.Duration) HandlerOption {
+	return func(h *Handler) {
+		if d > 0 {
+			h.maxTimestampSkew = d
+		}
+	}
+}
+
 // Handler processes WeCom URL verification (GET) and encrypted XML callbacks (POST).
 type Handler struct {
-	cfg       *config.Config
-	cipher    *Cipher
-	dedup     *dedup.Cache
-	pool      *bridge.Pool
-	dify      DifyClient
-	n8n       EscalationClient
-	messenger Messenger
-	logger    *slog.Logger
+	cfg              *config.Config
+	cipher           *Cipher
+	dedup            *dedup.Cache
+	pool             *bridge.Pool
+	dify             DifyClient
+	n8n              EscalationClient
+	messenger        Messenger
+	logger           *slog.Logger
+	now              func() time.Time
+	maxTimestampSkew time.Duration
 }
 
 // NewHandler creates a WeCom callback Handler. If EncodingAESKey is empty, the handler
@@ -69,7 +97,14 @@ func NewHandler(
 	n8nClient EscalationClient,
 	messenger Messenger,
 	logger *slog.Logger,
+	opts ...HandlerOption,
 ) (*Handler, error) {
+	if cfg == nil {
+		cfg = &config.Config{
+			DifyTimeout: 30 * time.Second,
+			N8nTimeout:  10 * time.Second,
+		}
+	}
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -87,16 +122,24 @@ func NewHandler(
 		messenger = NewAPIClient(cfg.WeComBaseURL, cfg.WeComCorpID, cfg.WeComSecret, cfg.WeComAgentID, nil)
 	}
 
-	return &Handler{
-		cfg:       cfg,
-		cipher:    c,
-		dedup:     cache,
-		pool:      pool,
-		dify:      difyClient,
-		n8n:       n8nClient,
-		messenger: messenger,
-		logger:    logger,
-	}, nil
+	h := &Handler{
+		cfg:              cfg,
+		cipher:           c,
+		dedup:            cache,
+		pool:             pool,
+		dify:             difyClient,
+		n8n:              n8nClient,
+		messenger:        messenger,
+		logger:           logger,
+		now:              time.Now,
+		maxTimestampSkew: defaultMaxTimestampSkew,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	return h, nil
 }
 
 type encryptedXML struct {
@@ -136,24 +179,33 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleVerify(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	msgSig := q.Get("msg_signature")
-	ts := q.Get("timestamp")
-	nonce := q.Get("nonce")
-	echoStr := q.Get("echostr")
+	msgSig := strings.TrimSpace(q.Get("msg_signature"))
+	ts := strings.TrimSpace(q.Get("timestamp"))
+	nonce := strings.TrimSpace(q.Get("nonce"))
+	echoStr := strings.TrimSpace(q.Get("echostr"))
 
 	if msgSig == "" || ts == "" || nonce == "" || echoStr == "" {
 		http.Error(w, "missing required query parameters", http.StatusBadRequest)
 		return
 	}
+	if len(echoStr) > maxEchoStrBytes {
+		http.Error(w, "echostr exceeds maximum allowed size", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err := secutil.ValidateTimestamp(ts, h.now(), h.maxTimestampSkew); err != nil {
+		h.logger.Warn("[WeCom] url verification timestamp rejected", slog.String("error", err.Error()))
+		http.Error(w, "invalid timestamp", http.StatusUnauthorized)
+		return
+	}
 	if !VerifySignature(h.cfg.WeComToken, ts, nonce, echoStr, msgSig) {
-		h.logger.Warn("wecom url verification signature mismatch")
+		h.logger.Warn("[WeCom] url verification signature mismatch")
 		http.Error(w, "invalid signature", http.StatusUnauthorized)
 		return
 	}
 
 	plain, err := h.cipher.Decrypt(echoStr)
 	if err != nil {
-		h.logger.Warn("wecom echostr decryption failed", slog.String("error", err.Error()))
+		h.logger.Warn("[WeCom] echostr decryption failed", slog.String("error", err.Error()))
 		http.Error(w, "decryption failed", http.StatusUnauthorized)
 		return
 	}
@@ -165,43 +217,58 @@ func (h *Handler) handleVerify(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	msgSig := q.Get("msg_signature")
-	ts := q.Get("timestamp")
-	nonce := q.Get("nonce")
+	msgSig := strings.TrimSpace(q.Get("msg_signature"))
+	ts := strings.TrimSpace(q.Get("timestamp"))
+	nonce := strings.TrimSpace(q.Get("nonce"))
 
 	if msgSig == "" || ts == "" || nonce == "" {
 		http.Error(w, "missing signature query parameters", http.StatusBadRequest)
+		return
+	}
+	if err := secutil.ValidateTimestamp(ts, h.now(), h.maxTimestampSkew); err != nil {
+		h.logger.Warn("[WeCom] callback timestamp rejected", slog.String("error", err.Error()))
+		http.Error(w, "invalid timestamp", http.StatusUnauthorized)
 		return
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxCallbackBodyBytes)
 	rawBody, err := io.ReadAll(r.Body)
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
 
 	var outer encryptedXML
-	if err := xml.Unmarshal(rawBody, &outer); err != nil || strings.TrimSpace(outer.Encrypt) == "" {
+	if err := decodeSafeXML(rawBody, &outer); err != nil {
+		http.Error(w, "malformed encrypted xml payload", http.StatusBadRequest)
+		return
+	}
+	encryptPayload := strings.TrimSpace(outer.Encrypt)
+	if encryptPayload == "" {
 		http.Error(w, "malformed encrypted xml payload", http.StatusBadRequest)
 		return
 	}
 
-	if !VerifySignature(h.cfg.WeComToken, ts, nonce, outer.Encrypt, msgSig) {
-		h.logger.Warn("wecom callback signature verification failed")
+	if !VerifySignature(h.cfg.WeComToken, ts, nonce, encryptPayload, msgSig) {
+		h.logger.Warn("[WeCom] callback signature verification failed")
 		http.Error(w, "invalid signature", http.StatusUnauthorized)
 		return
 	}
 
-	plainXML, err := h.cipher.Decrypt(outer.Encrypt)
+	plainXML, err := h.cipher.Decrypt(encryptPayload)
 	if err != nil {
-		h.logger.Warn("wecom callback decryption failed", slog.String("error", err.Error()))
+		h.logger.Warn("[WeCom] callback decryption failed", slog.String("error", err.Error()))
 		http.Error(w, "decryption failed", http.StatusUnauthorized)
 		return
 	}
 
 	var msg messageXML
-	if err := xml.Unmarshal(plainXML, &msg); err != nil {
+	if err := decodeSafeXML(plainXML, &msg); err != nil {
 		http.Error(w, "malformed decrypted xml message", http.StatusBadRequest)
 		return
 	}
@@ -212,44 +279,44 @@ func (h *Handler) handleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	query := strings.TrimSpace(msg.Content)
-	if query == "" {
+	userID := strings.TrimSpace(msg.FromUserName)
+	if query == "" || userID == "" {
 		writePlain(w, http.StatusOK, "success")
 		return
 	}
 
 	eventID := strings.TrimSpace(msg.MsgID)
 	if eventID == "" {
-		eventID = msg.FromUserName + ":" + strconv.FormatInt(msg.CreateTime, 10)
+		eventID = userID + ":" + strconv.FormatInt(msg.CreateTime, 10)
 	}
 	dedupKey := "wecom:" + eventID
 	if h.dedup != nil && h.dedup.SeenOrAdd(dedupKey) {
-		h.logger.Info("duplicate wecom callback ignored", slog.String("event_id", eventID))
+		h.logger.Info("[WeCom] duplicate callback ignored", slog.String("event_id", eventID))
 		writePlain(w, http.StatusOK, "success")
 		return
 	}
 
-	userID := strings.TrimSpace(msg.FromUserName)
-	ok := h.pool.Submit(func(ctx context.Context) {
+	if h.pool == nil || !h.pool.Submit(func(ctx context.Context) {
 		h.processMessage(ctx, eventID, userID, query)
-	})
-	if !ok {
+	}) {
 		if h.dedup != nil {
 			h.dedup.Delete(dedupKey)
 		}
-		h.logger.Warn("worker pool queue full or shutting down; rejecting wecom callback",
+		h.logger.Warn("[WeCom] worker pool unavailable or full; rejecting callback",
 			slog.String("event_id", eventID),
 		)
 		http.Error(w, "bridge overloaded", http.StatusServiceUnavailable)
 		return
 	}
 
+	h.logger.Info("[WeCom] callback accepted", slog.String("event_id", eventID))
 	// Return immediately to comply with WeCom's 5-second callback timeout.
 	writePlain(w, http.StatusOK, "success")
 }
 
 func (h *Handler) processMessage(ctx context.Context, eventID, userID, query string) {
 	if kw, matched := h.cfg.MatchEscalationKeyword(query); matched {
-		h.logger.Info("wecom message matched escalation keyword",
+		h.logger.Info("[WeCom] message matched escalation keyword",
 			slog.String("event_id", eventID),
 			slog.String("keyword", kw),
 		)
@@ -265,6 +332,22 @@ func (h *Handler) processMessage(ctx context.Context, eventID, userID, query str
 		return
 	}
 
+	if h.dify == nil {
+		h.logger.Error("[WeCom] dify client not configured; escalating to n8n",
+			slog.String("event_id", eventID),
+		)
+		h.triggerEscalation(ctx, n8n.EscalationEvent{
+			EventID:     eventID,
+			Channel:     "wecom",
+			UserID:      userID,
+			Query:       query,
+			Reason:      "dify_error",
+			ErrorDetail: "dify client not configured",
+		})
+		h.safeSend(ctx, eventID, userID, fallbackReplyText)
+		return
+	}
+
 	difyCtx, cancel := context.WithTimeout(ctx, h.cfg.DifyTimeout)
 	defer cancel()
 
@@ -276,7 +359,15 @@ func (h *Handler) processMessage(ctx context.Context, eventID, userID, query str
 		},
 	})
 	if err != nil {
-		h.logger.Error("dify chat failed for wecom message; escalating to n8n",
+		// Abort quietly when the worker pool itself is shutting down instead of creating a spurious ticket.
+		if ctx.Err() != nil {
+			h.logger.Warn("[WeCom] message processing cancelled during shutdown",
+				slog.String("event_id", eventID),
+				slog.String("error", ctx.Err().Error()),
+			)
+			return
+		}
+		h.logger.Error("[WeCom] dify chat failed; escalating to n8n",
 			slog.String("event_id", eventID),
 			slog.String("error", err.Error()),
 		)
@@ -296,13 +387,13 @@ func (h *Handler) processMessage(ctx context.Context, eventID, userID, query str
 }
 
 func (h *Handler) triggerEscalation(ctx context.Context, event n8n.EscalationEvent) {
-	if h.n8n == nil {
+	if h.n8n == nil || ctx.Err() != nil {
 		return
 	}
 	n8nCtx, cancel := context.WithTimeout(ctx, h.cfg.N8nTimeout)
 	defer cancel()
 	if err := h.n8n.Trigger(n8nCtx, event); err != nil && !errors.Is(err, n8n.ErrNotConfigured) {
-		h.logger.Error("failed to trigger n8n escalation webhook",
+		h.logger.Error("[WeCom] failed to trigger n8n escalation webhook",
 			slog.String("event_id", event.EventID),
 			slog.String("error", err.Error()),
 		)
@@ -310,14 +401,72 @@ func (h *Handler) triggerEscalation(ctx context.Context, event n8n.EscalationEve
 }
 
 func (h *Handler) safeSend(ctx context.Context, eventID, userID, text string) {
-	if h.messenger == nil {
+	if h.messenger == nil || ctx.Err() != nil {
 		return
 	}
 	if err := h.messenger.SendText(ctx, userID, text); err != nil {
-		h.logger.Error("failed to send wecom message",
+		h.logger.Error("[WeCom] failed to send message",
 			slog.String("event_id", eventID),
 			slog.String("error", err.Error()),
 		)
+	}
+}
+
+// decodeSafeXML rejects XML directives (DOCTYPE/ENTITY), excessive depth/tokens,
+// and trailing elements before unmarshaling into dst.
+func decodeSafeXML(data []byte, dst any) error {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return errors.New("empty xml payload")
+	}
+
+	scanner := xml.NewDecoder(bytes.NewReader(data))
+	scanner.Strict = true
+	scanner.Entity = map[string]string{}
+	depth, tokens := 0, 0
+	for {
+		tok, err := scanner.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		tokens++
+		if tokens > maxXMLTokens {
+			return errors.New("xml token limit exceeded")
+		}
+		switch tok.(type) {
+		case xml.Directive:
+			return errors.New("xml directives are forbidden")
+		case xml.StartElement:
+			depth++
+			if depth > maxXMLDepth {
+				return errors.New("xml nesting depth exceeded")
+			}
+		case xml.EndElement:
+			depth--
+		}
+	}
+
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.Strict = true
+	dec.Entity = map[string]string{}
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	// Reject any trailing non-whitespace content after the root element.
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if cd, ok := tok.(xml.CharData); ok && len(bytes.TrimSpace(cd)) == 0 {
+			continue
+		}
+		return errors.New("unexpected trailing xml content")
 	}
 }
 
@@ -335,6 +484,7 @@ type APIClient struct {
 	agentID    int
 	httpClient *http.Client
 
+	refreshMu   sync.Mutex
 	mu          sync.Mutex
 	cachedToken string
 	tokenExpiry time.Time
@@ -356,8 +506,18 @@ func NewAPIClient(baseURL, corpID, secret string, agentID int, hc *http.Client) 
 
 // SendText delivers a text message to a WeCom user via the configured application agent.
 func (c *APIClient) SendText(ctx context.Context, userID, text string) error {
+	if c == nil {
+		return errors.New("wecom api client is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if c.corpID == "" || c.secret == "" || c.agentID <= 0 {
 		return errors.New("wecom corp_id, secret, or agent_id is not configured")
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return errors.New("wecom user_id must not be empty")
 	}
 
 	token, err := c.getAccessToken(ctx)
@@ -381,39 +541,53 @@ func (c *APIClient) SendText(ctx context.Context, userID, text string) error {
 	endpoint := fmt.Sprintf("%s/cgi-bin/message/send?access_token=%s", c.baseURL, url.QueryEscape(token))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return secutil.SanitizeError(err)
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("wecom message send failed: %w", err)
+		// Scrub access_token from *url.Error before returning or logging.
+		return fmt.Errorf("wecom message send failed: %w", secutil.SanitizeError(err))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes))
+	respBody, err := secutil.ReadLimited(resp.Body, maxAPIResponseBytes)
+	if err != nil {
+		return fmt.Errorf("read wecom message send response: %w", err)
+	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("wecom message send http %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return fmt.Errorf("wecom message send http %d: %s", resp.StatusCode, secutil.TruncateSnippet(string(respBody), 256))
 	}
 
 	var apiResp struct {
 		ErrCode int    `json:"errcode"`
 		ErrMsg  string `json:"errmsg"`
 	}
-	if err := json.Unmarshal(respBody, &apiResp); err == nil && apiResp.ErrCode != 0 {
+	if err := json.Unmarshal(respBody, &apiResp); err != nil {
+		return fmt.Errorf("decode wecom message send response: %w", err)
+	}
+	if apiResp.ErrCode != 0 {
 		return fmt.Errorf("wecom api error (errcode=%d): %s", apiResp.ErrCode, apiResp.ErrMsg)
 	}
 	return nil
 }
 
 func (c *APIClient) getAccessToken(ctx context.Context) (string, error) {
-	c.mu.Lock()
-	if c.cachedToken != "" && time.Now().Before(c.tokenExpiry) {
-		tok := c.cachedToken
-		c.mu.Unlock()
+	if tok := c.loadCachedToken(); tok != "" {
 		return tok, nil
 	}
-	c.mu.Unlock()
+
+	// Serialize token refresh to avoid stampeding gettoken under worker bursts.
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+
+	if tok := c.loadCachedToken(); tok != "" {
+		return tok, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
 	params := url.Values{}
 	params.Set("corpid", c.corpID)
@@ -422,18 +596,22 @@ func (c *APIClient) getAccessToken(ctx context.Context) (string, error) {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", err
+		return "", secutil.SanitizeError(err)
 	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("wecom gettoken failed: %w", err)
+		// Scrub corpsecret from *url.Error before returning or logging.
+		return "", fmt.Errorf("wecom gettoken failed: %w", secutil.SanitizeError(err))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes))
+	respBody, err := secutil.ReadLimited(resp.Body, maxAPIResponseBytes)
+	if err != nil {
+		return "", fmt.Errorf("read wecom gettoken response: %w", err)
+	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("wecom gettoken http %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return "", fmt.Errorf("wecom gettoken http %d: %s", resp.StatusCode, secutil.TruncateSnippet(string(respBody), 256))
 	}
 
 	var tokenResp struct {
@@ -449,14 +627,20 @@ func (c *APIClient) getAccessToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("wecom gettoken error (errcode=%d): %s", tokenResp.ErrCode, tokenResp.ErrMsg)
 	}
 
-	ttl := time.Duration(tokenResp.ExpiresIn)*time.Second - 2*time.Minute
-	if ttl < 30*time.Second {
-		ttl = 30 * time.Second
+	if ttl := secutil.ComputeTokenCacheTTL(tokenResp.ExpiresIn); ttl > 0 {
+		c.mu.Lock()
+		c.cachedToken = tokenResp.AccessToken
+		c.tokenExpiry = time.Now().Add(ttl)
+		c.mu.Unlock()
 	}
-
-	c.mu.Lock()
-	c.cachedToken = tokenResp.AccessToken
-	c.tokenExpiry = time.Now().Add(ttl)
-	c.mu.Unlock()
 	return tokenResp.AccessToken, nil
+}
+
+func (c *APIClient) loadCachedToken() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cachedToken != "" && time.Now().Before(c.tokenExpiry) {
+		return c.cachedToken
+	}
+	return ""
 }

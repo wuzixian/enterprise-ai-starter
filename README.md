@@ -38,14 +38,14 @@ flowchart TB
     end
 
     subgraph Stack["私有化核心栈 (127.0.0.1 绑定)"]
-        Bridge["Go IM Bridge (:8090)\n验签 / 解密 / TTL去重 / 有界Worker池"]
-        N8N["n8n 自动化引擎 (:5678)\n转人工建单 & 每日运营日报"]
+        Bridge["Go IM Bridge (:8090)<br/>验签 / 解密 / TTL去重 / 有界Worker池"]
+        N8N["n8n 自动化引擎 (:5678)<br/>转人工建单 & 每日运营日报"]
         PG["PostgreSQL + pgvector (:5432)"]
         Redis["Redis 7 (:6379)"]
     end
 
     subgraph AI["知识库与大模型引擎"]
-        Dify["Dify 栈 (同机或独立部署)\nRAG 知识库 + Chat Messages API"]
+        Dify["Dify 栈 (同机或独立部署)<br/>RAG 知识库 + Chat Messages API"]
         LLM["云端合规 LLM API / 本地 GPU (vLLM/Ollama)"]
     end
 
@@ -135,6 +135,8 @@ curl -s http://127.0.0.1:8090/healthz
    - `workflows/escalation-to-feishu-bitable.json`
    - `workflows/daily-qa-digest.json`
 3. 确认 `.env` 中已填写 `N8N_WEBHOOK_SECRET`、`FEISHU_BITABLE_APP_TOKEN`、`FEISHU_BITABLE_TABLE_ID`、`FEISHU_ONCALL_BOT_WEBHOOK` 与 `MANAGEMENT_GROUP_WEBHOOK` 后，将工作流切换为 **Active**。
+   - **n8n 内置模块权限要求**：`docker-compose.yml` 已为 `n8n` 配置 `NODE_FUNCTION_ALLOW_BUILTIN=crypto`。若接入外部自托管 n8n 实例，**必须配置 `NODE_FUNCTION_ALLOW_BUILTIN=crypto`**，以允许 Code 节点调用 Node 内置 `crypto` 模块执行 HMAC-SHA256 验签。
+   - **Webhook 密钥强制验签（fail-closed）**：`escalation-to-feishu-bitable.json` 在 `N8N_WEBHOOK_SECRET` 为空时默认拒绝请求并返回 `401`。`docker-compose.yml` 与 `.env.example` 仅提供演示默认值 `demo-n8n-webhook-secret-change-me`，**生产环境必须替换为强随机密钥**（例如 `openssl rand -hex 32`）。
 
 ### 4. 本地源码运行与测试
 
@@ -174,20 +176,22 @@ make run     # 本地默认监听 127.0.0.1:8090
 
 | CLI Flag | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `-listen` | `BRIDGE_LISTEN_ADDR` | `127.0.0.1:8090` | HTTP 监听地址（容器内固定 `0.0.0.0:8090`，宿主机映射 `127.0.0.1`） |
+| `-listen` | `BRIDGE_LISTEN_ADDR` | `127.0.0.1:8090` | HTTP 监听地址（`Dockerfile` 默认 `ENV BRIDGE_LISTEN_ADDR=0.0.0.0:8090`，Compose 宿主机映射 `127.0.0.1`） |
 | `-log-level` | `BRIDGE_LOG_LEVEL` | `info` | 日志级别（`debug` / `info` / `warn` / `error`） |
 | `-shutdown-timeout` | `BRIDGE_SHUTDOWN_TIMEOUT` | `15s` | 优雅停机最大等待时间（停接请求 + drain Worker Pool） |
 | `-dify-base-url` | `DIFY_BASE_URL` | `http://127.0.0.1:8080/v1` | Dify API 基础地址 |
 | `-dify-api-key` | `DIFY_API_KEY` | `""` | Dify 应用密钥（日志脱敏） |
 | `-dify-timeout` | `DIFY_TIMEOUT` | `30s` | 单次 Dify blocking 请求超时时间 |
 | `-n8n-webhook-url` | `N8N_WEBHOOK_URL` | `""` | n8n 转人工 Webhook 地址 |
-| `-n8n-webhook-secret` | `N8N_WEBHOOK_SECRET` | `""` | HMAC-SHA256 `X-Signature-256` 签名密钥（日志脱敏） |
+| `-n8n-webhook-secret` | `N8N_WEBHOOK_SECRET` | `""` | HMAC-SHA256 `X-Signature-256` 签名密钥（日志脱敏；n8n 工作流为空时默认 fail-closed 返回 `401`，生产必须替换演示默认值） |
 | `-n8n-timeout` | `N8N_TIMEOUT` | `10s` | n8n Webhook 单次请求超时 |
-| `-n8n-max-retries` | `N8N_MAX_RETRIES` | `2` | n8n 5xx/429/网络异常最大重试次数 |
+| `-n8n-max-retries` | `N8N_MAX_RETRIES` | `2` | n8n 5xx/429/网络异常最大重试次数（上限 10） |
+| `-feishu-base-url` | `FEISHU_BASE_URL` | `https://open.feishu.cn` | 飞书开放平台 API 基础地址 |
 | `-feishu-app-id` | `FEISHU_APP_ID` | `""` | 飞书自建应用 App ID |
 | `-feishu-app-secret` | `FEISHU_APP_SECRET` | `""` | 飞书自建应用 App Secret（日志脱敏） |
-| `-feishu-verification-token` | `FEISHU_VERIFICATION_TOKEN` | `""` | 飞书事件订阅 Verification Token（日志脱敏） |
-| `-feishu-encrypt-key` | `FEISHU_ENCRYPT_KEY` | `""` | 飞书事件加密与签名校验 Encrypt Key（日志脱敏） |
+| `-feishu-verification-token` | `FEISHU_VERIFICATION_TOKEN` | `""` | 飞书事件订阅 Verification Token（日志脱敏；与 `FEISHU_ENCRYPT_KEY` 同时为空时 `/webhooks/feishu` 返回 `503`） |
+| `-feishu-encrypt-key` | `FEISHU_ENCRYPT_KEY` | `""` | 飞书事件加密与签名校验 Encrypt Key（日志脱敏；与 `FEISHU_VERIFICATION_TOKEN` 同时为空时 `/webhooks/feishu` 返回 `503`） |
+| `-wecom-base-url` | `WECOM_BASE_URL` | `https://qyapi.weixin.qq.com` | 企业微信 API 基础地址 |
 | `-wecom-corp-id` | `WECOM_CORP_ID` | `""` | 企业微信 CorpID |
 | `-wecom-agent-id` | `WECOM_AGENT_ID` | `0` | 企业微信自建应用 AgentID |
 | `-wecom-secret` | `WECOM_SECRET` | `""` | 企业微信应用 Secret（日志脱敏） |
@@ -198,6 +202,10 @@ make run     # 本地默认监听 127.0.0.1:8090
 | `-dedup-ttl` | `BRIDGE_DEDUP_TTL` | `10m` | 事件去重缓存有效期 |
 | `-dedup-max-entries` | `BRIDGE_DEDUP_MAX_ENTRIES` | `10000` | 事件去重缓存容量上限（防 OOM） |
 | `-escalation-keywords` | `BRIDGE_ESCALATION_KEYWORDS` | `转人工,人工客服,找人工,投诉,human,agent` | 触发转人工的逗号分隔关键词列表（忽略大小写） |
+
+> **安全默认策略（fail-closed）**：
+> - **飞书回调鉴权**：当 `FEISHU_ENCRYPT_KEY` 与 `FEISHU_VERIFICATION_TOKEN` 同时为空时，`/webhooks/feishu` 直接返回 `503 Service Unavailable`（与企微通道行为一致），拒绝任何未鉴权回调进入处理链路。
+> - **n8n Webhook 验签**：自托管 n8n 必须配置 `NODE_FUNCTION_ALLOW_BUILTIN=crypto`；`N8N_WEBHOOK_SECRET` 为空时工作流默认返回 `401`，生产部署务必将演示默认值替换为强随机密钥。
 
 ---
 
@@ -215,6 +223,7 @@ make run     # 本地默认监听 127.0.0.1:8090
 │   ├── dify/                             # Dify blocking Chat API 客户端
 │   ├── feishu/                           # 飞书事件校验/解密/回调处理与 Open API 回发
 │   ├── n8n/                              # n8n HMAC-SHA256 签名 Webhook 客户端（含重试）
+│   ├── secutil/                          # 恒时比较、时间戳防重放、PKCS#7、URL/错误脱敏与有界读取
 │   ├── server/                           # HTTP 路由、脱敏请求日志、Panic Recover 与优雅停机
 │   └── wecom/                            # 企微 SHA-1 验签、AES-256-CBC PKCS#7 加解密与回调处理
 ├── workflows/
