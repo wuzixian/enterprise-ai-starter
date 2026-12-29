@@ -1,0 +1,152 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ai_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres_password}
+      POSTGRES_DB: ${POSTGRES_DB:-n8n}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ai_admin} -d ${POSTGRES_DB:-n8n}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - enterprise_ai_net
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:-change_me_redis_password}
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-change_me_redis_password}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - enterprise_ai_net
+
+  n8n:
+    image: n8nio/n8n:1.76.1
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB:-n8n}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER:-ai_admin}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres_password}
+      N8N_HOST: ${N8N_HOST:-127.0.0.1}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      WEBHOOK_URL: ${N8N_PUBLIC_URL:-http://127.0.0.1:5678/}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-change_me_32_char_n8n_encryption_key}
+      GENERIC_TIMEZONE: ${TZ:-Asia/Shanghai}
+      TZ: ${TZ:-Asia/Shanghai}
+      N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-}
+      DIFY_BASE_URL: ${DIFY_BASE_URL:-http://host.docker.internal:8080/v1}
+      DIFY_API_KEY: ${DIFY_API_KEY:-}
+      DIFY_DIGEST_API_KEY: ${DIFY_DIGEST_API_KEY:-}
+      FEISHU_APP_ID: ${FEISHU_APP_ID:-}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
+      FEISHU_BITABLE_APP_TOKEN: ${FEISHU_BITABLE_APP_TOKEN:-}
+      FEISHU_BITABLE_TABLE_ID: ${FEISHU_BITABLE_TABLE_ID:-}
+      FEISHU_ONCALL_BOT_WEBHOOK: ${FEISHU_ONCALL_BOT_WEBHOOK:-}
+      MANAGEMENT_GROUP_WEBHOOK: ${MANAGEMENT_GROUP_WEBHOOK:-}
+    ports:
+      - "127.0.0.1:${N8N_PORT:-5678}:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/workflows:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5678/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - enterprise_ai_net
+
+  im-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    depends_on:
+      redis:
+        condition: service_healthy
+      n8n:
+        condition: service_started
+    environment:
+      BRIDGE_LISTEN_ADDR: 0.0.0.0:8090
+      BRIDGE_LOG_LEVEL: ${BRIDGE_LOG_LEVEL:-info}
+      BRIDGE_SHUTDOWN_TIMEOUT: ${BRIDGE_SHUTDOWN_TIMEOUT:-15s}
+      BRIDGE_WORKER_COUNT: ${BRIDGE_WORKER_COUNT:-8}
+      BRIDGE_QUEUE_SIZE: ${BRIDGE_QUEUE_SIZE:-256}
+      BRIDGE_DEDUP_TTL: ${BRIDGE_DEDUP_TTL:-10m}
+      BRIDGE_DEDUP_MAX_ENTRIES: ${BRIDGE_DEDUP_MAX_ENTRIES:-10000}
+      BRIDGE_ESCALATION_KEYWORDS: ${BRIDGE_ESCALATION_KEYWORDS:-转人工,人工客服,找人工,投诉,human,agent}
+      DIFY_BASE_URL: ${DIFY_BASE_URL:-http://host.docker.internal:8080/v1}
+      DIFY_API_KEY: ${DIFY_API_KEY:-}
+      DIFY_TIMEOUT: ${DIFY_TIMEOUT:-30s}
+      N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-http://n8n:5678/webhook/enterprise-escalation}
+      N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-}
+      N8N_TIMEOUT: ${N8N_TIMEOUT:-10s}
+      N8N_MAX_RETRIES: ${N8N_MAX_RETRIES:-2}
+      FEISHU_BASE_URL: ${FEISHU_BASE_URL:-https://open.feishu.cn}
+      FEISHU_APP_ID: ${FEISHU_APP_ID:-}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
+      FEISHU_VERIFICATION_TOKEN: ${FEISHU_VERIFICATION_TOKEN:-}
+      FEISHU_ENCRYPT_KEY: ${FEISHU_ENCRYPT_KEY:-}
+      WECOM_BASE_URL: ${WECOM_BASE_URL:-https://qyapi.weixin.qq.com}
+      WECOM_CORP_ID: ${WECOM_CORP_ID:-}
+      WECOM_AGENT_ID: ${WECOM_AGENT_ID:-0}
+      WECOM_SECRET: ${WECOM_SECRET:-}
+      WECOM_TOKEN: ${WECOM_TOKEN:-}
+      WECOM_ENCODING_AES_KEY: ${WECOM_ENCODING_AES_KEY:-}
+    ports:
+      - "127.0.0.1:${BRIDGE_PORT:-8090}:8090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - enterprise_ai_net
+
+volumes:
+  pg_data:
+  redis_data:
+  n8n_data:
+
+networks:
+  enterprise_ai_net:
+    driver: bridge

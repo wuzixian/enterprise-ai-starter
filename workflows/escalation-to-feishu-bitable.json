@@ -1,0 +1,231 @@
+{
+  "name": "Enterprise AI Escalation to Feishu Bitable & On-Call Alert",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "enterprise-escalation",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "node-webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "enterprise-escalation"
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst body = item.json.body || item.json;\nconst rawBody = typeof item.binary?.data === 'string'\n  ? item.binary.data\n  : JSON.stringify(body);\n\nconst secret = ($env.N8N_WEBHOOK_SECRET || '').trim();\nconst incomingSig = (headers['x-signature-256'] || headers['X-Signature-256'] || '').trim();\n\nlet signatureValid = true;\nif (secret) {\n  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody).digest('hex');\n  const a = Buffer.from(expected);\n  const b = Buffer.from(incomingSig);\n  signatureValid = a.length === b.length && crypto.timingSafeEqual(a, b);\n}\n\nconst now = new Date();\nconst ticketId = `TK-${now.toISOString().slice(0, 10).replace(/-/g, '')}-${String(body.event_id || Date.now()).slice(-6)}`;\nconst priority = body.reason === 'dify_error' ? 'P1-服务异常' : 'P2-人工转接';\n\nreturn [{\n  json: {\n    signature_valid: signatureValid,\n    ticket_id: ticketId,\n    event_id: body.event_id || '',\n    channel: body.channel || 'unknown',\n    user_id: body.user_id || 'anonymous',\n    chat_id: body.chat_id || '',\n    query: body.query || '',\n    reason: body.reason || 'keyword_match',\n    matched_keyword: body.matched_keyword || '',\n    error_detail: body.error_detail || '',\n    priority,\n    status: '待处理',\n    created_at_ms: now.getTime(),\n    created_at_iso: body.timestamp || now.toISOString()\n  }\n}];"
+      },
+      "id": "node-verify-normalize",
+      "name": "Verify HMAC & Normalize Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-sig-valid",
+              "leftValue": "={{ $json.signature_valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "node-if-signature",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"ok\": false, \"error\": \"invalid webhook signature\" } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "node-respond-401",
+      "name": "Respond 401 Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [940, 480]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"app_id\": $env.FEISHU_APP_ID, \"app_secret\": $env.FEISHU_APP_SECRET } }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "node-feishu-token",
+      "name": "Get Feishu Tenant Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [940, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://open.feishu.cn/open-apis/bitable/v1/apps/{{ $env.FEISHU_BITABLE_APP_TOKEN }}/tables/{{ $env.FEISHU_BITABLE_TABLE_ID }}/records",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.tenant_access_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"fields\": {\n    \"工单编号\": $('Verify HMAC & Normalize Fields').item.json.ticket_id,\n    \"来源渠道\": $('Verify HMAC & Normalize Fields').item.json.channel,\n    \"提问人ID\": $('Verify HMAC & Normalize Fields').item.json.user_id,\n    \"原始问题\": $('Verify HMAC & Normalize Fields').item.json.query,\n    \"转人工原因\": $('Verify HMAC & Normalize Fields').item.json.reason,\n    \"优先级\": $('Verify HMAC & Normalize Fields').item.json.priority,\n    \"处理状态\": $('Verify HMAC & Normalize Fields').item.json.status,\n    \"错误详情\": $('Verify HMAC & Normalize Fields').item.json.error_detail,\n    \"创建时间\": $('Verify HMAC & Normalize Fields').item.json.created_at_ms\n  }\n} }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "node-write-bitable",
+      "name": "Write Feishu Bitable Record",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1200, 120]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.FEISHU_ONCALL_BOT_WEBHOOK }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"msg_type\": \"interactive\",\n  \"card\": {\n    \"header\": {\n      \"title\": { \"tag\": \"plain_text\", \"content\": \"[AI 助手转人工工单] \" + $('Verify HMAC & Normalize Fields').item.json.ticket_id },\n      \"template\": $('Verify HMAC & Normalize Fields').item.json.reason === 'dify_error' ? 'red' : 'orange'\n    },\n    \"elements\": [\n      {\n        \"tag\": \"markdown\",\n        \"content\": \"**来源渠道：** \" + $('Verify HMAC & Normalize Fields').item.json.channel + \"\\n**用户 ID：** \" + $('Verify HMAC & Normalize Fields').item.json.user_id + \"\\n**优先级：** \" + $('Verify HMAC & Normalize Fields').item.json.priority + \"\\n**触发原因：** \" + $('Verify HMAC & Normalize Fields').item.json.reason + \"\\n**问题原文：**\\n> \" + $('Verify HMAC & Normalize Fields').item.json.query\n      }\n    ]\n  }\n} }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "node-send-alert",
+      "name": "Send On-Call Alert Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1200, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"ok\": true, \"ticket_id\": $('Verify HMAC & Normalize Fields').item.json.ticket_id } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "node-respond-200",
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1460, 200]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Verify HMAC & Normalize Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify HMAC & Normalize Fields": {
+      "main": [
+        [
+          {
+            "node": "Signature Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature Valid?": {
+      "main": [
+        [
+          {
+            "node": "Get Feishu Tenant Token",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401 Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Feishu Tenant Token": {
+      "main": [
+        [
+          {
+            "node": "Write Feishu Bitable Record",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send On-Call Alert Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Feishu Bitable Record": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "timezone": "Asia/Shanghai"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "enterprise-ai"
+    },
+    {
+      "name": "escalation"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+# Build & test artifacts
+bin/
+dist/
+*.exe
+*.out
+coverage.out
+
+# Local secrets & runtime state
+.env
+.env.local
+.env.*.local
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

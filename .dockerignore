@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+docs/
+workflows/
+README.md
+Makefile
+docker-compose.yml
+*.log
+*.tmp
+bin/
+dist/
+coverage.out
