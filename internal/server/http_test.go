@@ -255,25 +255,37 @@ func TestDemoRoutesFailClosedWhenDisabled(t *testing.T) {
 	})
 	defer func() { _ = srv.Shutdown(context.Background()) }()
 
-	recUI := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(recUI, httptest.NewRequest(http.MethodGet, "/demo", nil))
-	if recUI.Code != http.StatusNotFound {
-		t.Fatalf("GET /demo with DemoEnabled=false status = %d, want 404", recUI.Code)
-	}
-
-	recAPI := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(recAPI, httptest.NewRequest(
-		http.MethodPost,
-		"/demo/api/simulate",
-		strings.NewReader(`{"channel":"feishu","text":"hello"}`),
-	))
-	if recAPI.Code != http.StatusNotFound {
-		t.Fatalf("POST /demo/api/simulate with DemoEnabled=false status = %d, want 404", recAPI.Code)
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/demo", ""},
+		{http.MethodHead, "/demo", ""},
+		{http.MethodPost, "/demo", ""},
+		{http.MethodGet, "/demo/api/simulate", ""},
+		{http.MethodPost, "/demo/api/simulate", `{"channel":"feishu","text":"hello"}`},
+		{http.MethodDelete, "/demo/api/simulate", ""},
+	} {
+		var bodyReader *strings.Reader
+		var req *http.Request
+		if tc.body != "" {
+			bodyReader = strings.NewReader(tc.body)
+			req = httptest.NewRequest(tc.method, tc.path, bodyReader)
+		} else {
+			req = httptest.NewRequest(tc.method, tc.path, nil)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s %s with DemoEnabled=false status = %d, want 404", tc.method, tc.path, rec.Code)
+		}
 	}
 }
 
 func TestDemoRoutesEnabledEndToEnd(t *testing.T) {
-	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 	cfg, _ := config.Load(nil, nil)
 	cfg.DemoEnabled = true
 	cache := dedup.New(time.Minute, 100, dedup.WithCleanupInterval(0))
@@ -290,11 +302,30 @@ func TestDemoRoutesEnabledEndToEnd(t *testing.T) {
 	})
 	defer func() { _ = srv.Shutdown(context.Background()) }()
 
-	// 1. GET /demo returns 200 HTML
+	// 1. GET /demo returns 200 HTML and redacts sensitive query params in access logs.
 	recUI := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(recUI, httptest.NewRequest(http.MethodGet, "/demo", nil))
+	srv.Handler().ServeHTTP(recUI, httptest.NewRequest(http.MethodGet, "/demo?token=CANARY_DEMO_TOK&api_key=CANARY_DEMO_KEY", nil))
 	if recUI.Code != http.StatusOK {
 		t.Fatalf("GET /demo status = %d, want 200", recUI.Code)
+	}
+	if strings.Contains(logBuf.String(), "CANARY_DEMO_TOK") || strings.Contains(logBuf.String(), "CANARY_DEMO_KEY") {
+		t.Fatalf("sensitive query param leaked into access logs: %s", logBuf.String())
+	}
+
+	// 1b. HEAD /demo returns 200 with empty body.
+	recHead := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recHead, httptest.NewRequest(http.MethodHead, "/demo", nil))
+	if recHead.Code != http.StatusOK || recHead.Body.Len() != 0 {
+		t.Fatalf("HEAD /demo status=%d bodyLen=%d, want 200 and 0", recHead.Code, recHead.Body.Len())
+	}
+
+	// 1c. Invalid HTTP methods on /demo/api/simulate return 405 Method Not Allowed.
+	for _, m := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		rec405 := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec405, httptest.NewRequest(m, "/demo/api/simulate", nil))
+		if rec405.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s /demo/api/simulate status = %d, want 405", m, rec405.Code)
+		}
 	}
 
 	// 2. POST /demo/api/simulate Q&A

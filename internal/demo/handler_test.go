@@ -5,10 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -92,7 +96,28 @@ func TestServeUI(t *testing.T) {
 	if rec.Header().Get("X-Frame-Options") != "DENY" {
 		t.Fatalf("expected X-Frame-Options DENY header")
 	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	for _, want := range []string{
+		"default-src 'none'",
+		"script-src 'sha256-",
+		"style-src 'sha256-",
+		"frame-ancestors 'none'",
+		"object-src 'none'",
+		"base-uri 'none'",
+	} {
+		if !strings.Contains(csp, want) {
+			t.Fatalf("CSP header %q missing %q", csp, want)
+		}
+	}
+	if strings.Contains(csp, "unsafe-inline") {
+		t.Fatalf("CSP header should not allow unsafe-inline: %q", csp)
+	}
 	body := rec.Body.String()
+	for _, forbidden := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("GET /demo HTML must not contain DOM XSS sink %q", forbidden)
+		}
+	}
 	for _, needle := range []string{
 		"Enterprise AI Starter",
 		"/healthz",
@@ -104,6 +129,51 @@ func TestServeUI(t *testing.T) {
 		if !strings.Contains(body, needle) {
 			t.Fatalf("GET /demo HTML missing expected marker %q", needle)
 		}
+	}
+
+	// HEAD /demo returns 200 with headers and empty body.
+	headRec := httptest.NewRecorder()
+	h.ServeHTTP(headRec, httptest.NewRequest(http.MethodHead, "/demo", nil))
+	if headRec.Code != http.StatusOK {
+		t.Fatalf("HEAD /demo status = %d, want 200", headRec.Code)
+	}
+	if headRec.Body.Len() != 0 {
+		t.Fatalf("HEAD /demo body len = %d, want 0", headRec.Body.Len())
+	}
+	if headRec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("HEAD /demo missing nosniff header")
+	}
+}
+
+func TestServeMethodNotAllowed(t *testing.T) {
+	h, _, _ := newTestHandler(t, nil, nil, nil)
+
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete, http.MethodPatch} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, "/demo/api/simulate", nil))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s /demo/api/simulate status = %d, want 405", method, rec.Code)
+		}
+		if allow := rec.Header().Get("Allow"); allow != http.MethodPost {
+			t.Fatalf("%s /demo/api/simulate Allow = %q, want POST", method, allow)
+		}
+	}
+
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, "/demo", nil))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s /demo status = %d, want 405", method, rec.Code)
+		}
+		if allow := rec.Header().Get("Allow"); allow != "GET, HEAD" {
+			t.Fatalf("%s /demo Allow = %q, want GET, HEAD", method, allow)
+		}
+	}
+
+	recNotFound := httptest.NewRecorder()
+	h.ServeHTTP(recNotFound, httptest.NewRequest(http.MethodGet, "/demo/unknown", nil))
+	if recNotFound.Code != http.StatusNotFound {
+		t.Fatalf("GET /demo/unknown status = %d, want 404", recNotFound.Code)
 	}
 }
 
@@ -254,7 +324,8 @@ func TestSimulateDuplicateEventReplay(t *testing.T) {
 func TestSimulateOversizedBodyRejected(t *testing.T) {
 	h, _, _ := newTestHandler(t, nil, nil, nil)
 
-	oversized := `{"channel":"feishu","text":"` + strings.Repeat("A", maxSimulateBodyBytes+1024) + `"}`
+	// Explicitly assert the 64 KiB contract limit rather than referencing the internal constant.
+	oversized := `{"channel":"feishu","text":"` + strings.Repeat("A", 64*1024+1) + `"}`
 	rec := postSimulate(t, h, []byte(oversized))
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized body status = %d, want 413; body=%s", rec.Code, rec.Body.String())
@@ -264,14 +335,41 @@ func TestSimulateOversizedBodyRejected(t *testing.T) {
 func TestSimulateValidationErrors(t *testing.T) {
 	h, _, _ := newTestHandler(t, nil, nil, nil)
 
+	// Nil request body must return 400 without panicking.
+	t.Run("nil body", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/demo/api/simulate", nil)
+		req.Body = nil
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("nil body status = %d, want 400", rec.Code)
+		}
+	})
+
 	cases := []struct {
-		name string
-		body string
+		name    string
+		body    string
+		wantErr string
 	}{
-		{"invalid json", `{bad json`},
-		{"empty text", `{"channel":"feishu","text":"   "}`},
-		{"invalid channel", `{"channel":"slack","text":"hello"}`},
-		{"text too long", `{"channel":"feishu","text":"` + strings.Repeat("x", maxTextBytes+10) + `"}`},
+		{"empty body", "", "empty request body"},
+		{"whitespace body", "   \n\t ", "empty request body"},
+		{"json null", "null", "invalid JSON payload"},
+		{"json array", `[]`, "invalid JSON payload"},
+		{"json string", `"hello"`, "invalid JSON payload"},
+		{"html gateway error", `<html>502 Bad Gateway</html>`, "invalid JSON payload"},
+		{"invalid json", `{bad json`, "invalid JSON payload"},
+		{"truncated json", `{"channel":"feishu","text":"hi"`, "invalid JSON payload"},
+		{"trailing garbage", `{"channel":"feishu","text":"hi"} trailing`, "invalid JSON payload"},
+		{"concatenated json objects", `{"channel":"feishu","text":"a"}{"channel":"feishu","text":"b"}`, "invalid JSON payload"},
+		{"unknown field", `{"channel":"feishu","text":"hi","injected":true}`, "invalid JSON payload"},
+		{"wrong field type", `{"channel":"feishu","text":12345}`, "invalid JSON payload"},
+		{"empty text", `{"channel":"feishu","text":"   "}`, "text must not be empty"},
+		{"invalid channel", `{"channel":"slack","text":"hello"}`, "channel must be"},
+		{"text too long", `{"channel":"feishu","text":"` + strings.Repeat("x", maxTextBytes+10) + `"}`, "text exceeds maximum length"},
+		{"event_id too long", `{"channel":"feishu","event_id":"` + strings.Repeat("e", maxIdentifierLength+1) + `","text":"hi"}`, "event_id exceeds maximum length"},
+		{"user_id too long", `{"channel":"feishu","user_id":"` + strings.Repeat("u", maxIdentifierLength+1) + `","text":"hi"}`, "user_id exceeds maximum length"},
+		{"event_id control char", `{"channel":"feishu","event_id":"evt\nbad","text":"hi"}`, "control characters"},
+		{"user_id control char", `{"channel":"feishu","user_id":"usr\r\nbad","text":"hi"}`, "control characters"},
 	}
 
 	for _, tc := range cases {
@@ -279,6 +377,9 @@ func TestSimulateValidationErrors(t *testing.T) {
 			rec := postSimulate(t, h, []byte(tc.body))
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), tc.wantErr) {
+				t.Fatalf("error body %q does not contain %q", rec.Body.String(), tc.wantErr)
 			}
 		})
 	}
@@ -447,5 +548,314 @@ func TestSimulateBackpressureRollsBackDedup(t *testing.T) {
 	recRetry := postSimulate(t, h, payload)
 	if recRetry.Code != http.StatusOK {
 		t.Fatalf("retry after drain status = %d, want 200; body=%s", recRetry.Code, recRetry.Body.String())
+	}
+}
+
+type panickingDifyClient struct{}
+
+func (p *panickingDifyClient) Chat(_ context.Context, _ dify.ChatRequest) (*dify.ChatResponse, error) {
+	panic("simulated downstream panic")
+}
+
+func TestSimulateWorkerPanicRecovered(t *testing.T) {
+	cfg, _ := config.Load(nil, nil)
+	cfg.DifyAPIKey = "app-panic-test"
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	cache := dedup.New(cfg.DedupTTL, cfg.DedupMaxEntries, dedup.WithCleanupInterval(0))
+	pool := bridge.NewPool(1, 4, logger)
+	defer func() {
+		_ = pool.Shutdown(context.Background())
+		cache.Close()
+	}()
+
+	h := NewHandler(cfg, cache, pool, &panickingDifyClient{}, nil, logger)
+	payload, _ := json.Marshal(SimulateRequest{
+		Channel:    "feishu",
+		EventID:    "evt_panic_1",
+		Text:       "What is our leave policy?",
+		UseLiveAPI: true,
+	})
+	rec := postSimulate(t, h, payload)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("worker panic status = %d, want 500; body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "[Demo] simulation worker panicked") {
+		t.Fatalf("expected panic log entry, got: %s", logBuf.String())
+	}
+}
+
+type blockingDifyClient struct {
+	started  chan struct{}
+	canceled chan struct{}
+}
+
+func (b *blockingDifyClient) Chat(ctx context.Context, _ dify.ChatRequest) (*dify.ChatResponse, error) {
+	close(b.started)
+	<-ctx.Done()
+	close(b.canceled)
+	return nil, ctx.Err()
+}
+
+func TestSimulateRequestCancellationPropagatesToWorker(t *testing.T) {
+	cfg, _ := config.Load(nil, nil)
+	cfg.DifyAPIKey = "app-cancel-test"
+
+	blocker := &blockingDifyClient{
+		started:  make(chan struct{}),
+		canceled: make(chan struct{}),
+	}
+	h, _, _ := newTestHandler(t, cfg, blocker, nil)
+
+	payload, _ := json.Marshal(SimulateRequest{
+		Channel:    "feishu",
+		EventID:    "evt_cancel_1",
+		Text:       "Tell me about VPN setup",
+		UseLiveAPI: true,
+	})
+	reqCtx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodPost, "/demo/api/simulate", bytes.NewReader(payload)).WithContext(reqCtx)
+	rec := httptest.NewRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeHTTP(rec, req)
+	}()
+
+	<-blocker.started
+	cancel()
+
+	select {
+	case <-blocker.canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected worker context cancellation when client request canceled")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected ServeSimulate to return promptly after request cancellation")
+	}
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("canceled request status = %d, want 504", rec.Code)
+	}
+}
+
+func TestSimulateUpstreamErrorRedactsSecrets(t *testing.T) {
+	cfg, _ := config.Load(nil, nil)
+	cfg.DifyAPIKey = "CANARY_DIFY_ECHO_SECRET_1122"
+	cfg.N8nWebhookSecret = "CANARY_N8N_ECHO_SECRET_3344"
+	cfg.N8nWebhookURL = "http://ops:CANARY_N8N_URL_PASS@127.0.0.1:5678/webhook/test?token=CANARY_N8N_QUERY_TOK&mode=prod"
+
+	difyStub := &stubDifyClient{
+		err: fmt.Errorf("dify echoed key=%s url=%w", cfg.DifyAPIKey, &url.Error{
+			Op:  "Post",
+			URL: cfg.N8nWebhookURL,
+			Err: errors.New("connection refused"),
+		}),
+	}
+	n8nStub := &stubN8nClient{
+		err: fmt.Errorf("n8n error secret=%s pass=CANARY_N8N_URL_PASS tok=CANARY_N8N_QUERY_TOK mode=prod", cfg.N8nWebhookSecret),
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	cache := dedup.New(cfg.DedupTTL, cfg.DedupMaxEntries, dedup.WithCleanupInterval(0))
+	pool := bridge.NewPool(2, 8, logger)
+	defer func() {
+		_ = pool.Shutdown(context.Background())
+		cache.Close()
+	}()
+
+	h := NewHandler(cfg, cache, pool, difyStub, n8nStub, logger)
+	payload, _ := json.Marshal(SimulateRequest{
+		Channel:    "feishu",
+		EventID:    "evt_redact_err",
+		Text:       "What is our expense policy?",
+		UseLiveAPI: true,
+	})
+	rec := postSimulate(t, h, payload)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fallback status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	combined := rec.Body.String() + "\n" + logBuf.String()
+	for _, secret := range []string{
+		"CANARY_DIFY_ECHO_SECRET_1122",
+		"CANARY_N8N_ECHO_SECRET_3344",
+		"CANARY_N8N_URL_PASS",
+		"CANARY_N8N_QUERY_TOK",
+	} {
+		if strings.Contains(combined, secret) {
+			t.Fatalf("secret %q leaked into demo error response or logs", secret)
+		}
+	}
+	// Non-sensitive query param value "prod" must not be over-redacted.
+	if !strings.Contains(rec.Body.String(), "mode=prod") {
+		t.Fatalf("expected non-sensitive error detail 'mode=prod' preserved, got: %s", rec.Body.String())
+	}
+}
+
+func TestSimulateConcurrentDedupAndNamespaceIsolation(t *testing.T) {
+	h, cache, _ := newTestHandler(t, nil, nil, nil)
+
+	// Pre-seed production webhook keys with the same event_id to verify namespace isolation.
+	if cache.SeenOrAdd("feishu:evt_shared_99") {
+		t.Fatal("unexpected collision on feishu seed key")
+	}
+	if cache.SeenOrAdd("wecom:evt_shared_99") {
+		t.Fatal("unexpected collision on wecom seed key")
+	}
+
+	const goroutines = 32
+	var (
+		wg          sync.WaitGroup
+		nonDupCount atomic.Int32
+		dupCount    atomic.Int32
+	)
+	payload, _ := json.Marshal(SimulateRequest{
+		Channel: "feishu",
+		EventID: "evt_shared_99",
+		Text:    "How do I request VPN access?",
+	})
+
+	start := make(chan struct{})
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			rec := postSimulate(t, h, payload)
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+				return
+			}
+			var resp SimulateResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Errorf("unmarshal response: %v", err)
+				return
+			}
+			if resp.Deduplicated {
+				dupCount.Add(1)
+			} else {
+				nonDupCount.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if nonDupCount.Load() != 1 || dupCount.Load() != goroutines-1 {
+		t.Fatalf("concurrent dedup counts: nonDup=%d dup=%d, want 1 and %d",
+			nonDupCount.Load(), dupCount.Load(), goroutines-1)
+	}
+	// Production keys remain untouched + 1 demo key = 3 entries.
+	if got := cache.Len(); got != 3 {
+		t.Fatalf("dedup cache len = %d, want 3 (2 prod + 1 demo)", got)
+	}
+}
+
+func TestSimulateLiveHTTPMockIntegration(t *testing.T) {
+	var (
+		difyHits   atomic.Int32
+		n8nHits    atomic.Int32
+		lastN8nSig atomic.Value
+		lastN8nRaw atomic.Value
+	)
+	const n8nSecret = "integration-test-n8n-secret"
+
+	difySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		difyHits.Add(1)
+		if r.URL.Path != "/chat-messages" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer integration-dify-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message_id":"msg_1","conversation_id":"conv_int_1","answer":"Integration RAG reply"}`))
+	}))
+	defer difySrv.Close()
+
+	n8nSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n8nHits.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		lastN8nRaw.Store(raw)
+		lastN8nSig.Store(r.Header.Get(n8n.SignatureHeader))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer n8nSrv.Close()
+
+	cfg, err := config.Load(nil, nil)
+	if err != nil {
+		t.Fatalf("config.Load error: %v", err)
+	}
+	cfg.DifyBaseURL = difySrv.URL
+	cfg.DifyAPIKey = "integration-dify-key"
+	cfg.N8nWebhookURL = n8nSrv.URL
+	cfg.N8nWebhookSecret = n8nSecret
+
+	difyClient := dify.NewClient(cfg.DifyBaseURL, cfg.DifyAPIKey)
+	n8nClient := n8n.NewClient(cfg.N8nWebhookURL, cfg.N8nWebhookSecret, n8n.WithMaxRetries(0))
+	h, _, _ := newTestHandler(t, cfg, difyClient, n8nClient)
+
+	// 1. Sandbox mode (use_live_api=false) must NOT call external Dify or n8n servers.
+	sandboxBody, _ := json.Marshal(SimulateRequest{
+		Channel:    "feishu",
+		EventID:    "evt_int_sandbox",
+		Text:       "Need human agent",
+		UseLiveAPI: false,
+	})
+	recSandbox := postSimulate(t, h, sandboxBody)
+	if recSandbox.Code != http.StatusOK {
+		t.Fatalf("sandbox status = %d, want 200", recSandbox.Code)
+	}
+	if difyHits.Load() != 0 || n8nHits.Load() != 0 {
+		t.Fatalf("sandbox mode must not hit external servers: dify=%d n8n=%d", difyHits.Load(), n8nHits.Load())
+	}
+
+	// 2. Live Q&A calls real dify.Client -> httptest.Server.
+	qaBody, _ := json.Marshal(SimulateRequest{
+		Channel:    "wecom",
+		EventID:    "evt_int_qa",
+		Text:       "What is the PTO policy?",
+		UseLiveAPI: true,
+	})
+	recQA := postSimulate(t, h, qaBody)
+	if recQA.Code != http.StatusOK {
+		t.Fatalf("live qa status = %d, want 200; body=%s", recQA.Code, recQA.Body.String())
+	}
+	var respQA SimulateResponse
+	_ = json.Unmarshal(recQA.Body.Bytes(), &respQA)
+	if respQA.Mode != "live" || respQA.Reply != "Integration RAG reply" || difyHits.Load() != 1 {
+		t.Fatalf("unexpected live qa integration response: %+v (difyHits=%d)", respQA, difyHits.Load())
+	}
+
+	// 3. Live escalation calls real n8n.Client with valid HMAC-SHA256 signature.
+	escBody, _ := json.Marshal(SimulateRequest{
+		Channel:    "feishu",
+		EventID:    "evt_int_esc",
+		Text:       "请帮我转人工客服",
+		UseLiveAPI: true,
+	})
+	recEsc := postSimulate(t, h, escBody)
+	if recEsc.Code != http.StatusOK {
+		t.Fatalf("live esc status = %d, want 200; body=%s", recEsc.Code, recEsc.Body.String())
+	}
+	if n8nHits.Load() != 1 {
+		t.Fatalf("expected 1 n8n webhook hit, got %d", n8nHits.Load())
+	}
+	rawPayload, _ := lastN8nRaw.Load().([]byte)
+	sigHeader, _ := lastN8nSig.Load().(string)
+	if !n8n.VerifySignature(n8nSecret, rawPayload, sigHeader) {
+		t.Fatalf("n8n webhook received invalid HMAC-SHA256 signature: %q", sigHeader)
+	}
+	// Demo response must never leak the real n8n signing secret.
+	if strings.Contains(recEsc.Body.String(), n8nSecret) {
+		t.Fatalf("real n8n secret leaked into demo response")
 	}
 }

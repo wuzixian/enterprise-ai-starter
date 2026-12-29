@@ -135,6 +135,11 @@
       color: #a7f3d0;
     }
 
+    .pill-compact {
+      font-size: 10.5px;
+      padding: 2px 8px;
+    }
+
     .dot {
       width: 7px;
       height: 7px;
@@ -581,6 +586,10 @@
       font-weight: 500;
     }
 
+    .error-banner.visible {
+      display: block;
+    }
+
     /* Right Column */
     .right-stack {
       display: flex;
@@ -928,7 +937,7 @@
           </svg>
         </div>
         <div>
-          <div class="brand-title">Enterprise AI Starter <span class="pill" style="font-size:10.5px;padding:2px 8px;">Go IM Bridge</span></div>
+          <div class="brand-title">Enterprise AI Starter <span class="pill pill-compact">Go IM Bridge</span></div>
           <div class="brand-sub">Zero-dependency embedded console · Feishu / WeCom → Dify RAG &amp; n8n HMAC Escalation</div>
         </div>
       </div>
@@ -1188,6 +1197,14 @@
         btnCopyJson: document.getElementById("btn-copy-json")
       };
 
+      const maxTurns = 100;
+      const idlePipelineSteps = [
+        { name: "Signature & Timestamp Guard", detail: "Validates channel signature & ±5m replay window" },
+        { name: "TTL Dedup Cache", detail: "Blocks duplicate retries via bounded TTL store" },
+        { name: "Bounded Async Pool", detail: "Non-blocking enqueue for fast 200 OK ACK" },
+        { name: "Dify RAG / n8n HMAC", detail: "Answers via RAG or signs escalation webhook" }
+      ];
+
       function randomId(prefix) {
         const bytes = new Uint8Array(4);
         if (window.crypto && window.crypto.getRandomValues) {
@@ -1201,42 +1218,57 @@
         return prefix + "_" + hex;
       }
 
-      function escapeHtml(str) {
-        return String(str)
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;")
-          .replace(/'/g, "&#39;");
+      function createEl(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) {
+          node.className = className;
+        }
+        if (text !== undefined && text !== null) {
+          node.textContent = String(text);
+        }
+        return node;
       }
 
-      function formatJsonHighlight(obj) {
+      function formatDurationMs(val) {
+        return typeof val === "number" && Number.isFinite(val) ? val.toFixed(2) : "0.00";
+      }
+
+      function renderHighlightedJson(container, obj) {
         const raw = JSON.stringify(obj, null, 2);
-        const escaped = escapeHtml(raw);
-        return escaped.replace(
-          /(&quot;(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\&]|&(?!quot;))*&quot;(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
-          function (match) {
-            let cls = "j-num";
-            if (match.startsWith("&quot;")) {
-              cls = match.endsWith(":") ? "j-key" : "j-str";
-            } else if (match === "true" || match === "false") {
-              cls = "j-bool";
-            } else if (match === "null") {
-              cls = "j-null";
-            }
-            return '<span class="' + cls + '">' + match + "</span>";
+        const frag = document.createDocumentFragment();
+        const tokenRe = /("(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g;
+        let lastIndex = 0;
+        let match;
+        while ((match = tokenRe.exec(raw)) !== null) {
+          if (match.index > lastIndex) {
+            frag.appendChild(document.createTextNode(raw.slice(lastIndex, match.index)));
           }
-        );
+          const token = match[0];
+          let cls = "j-num";
+          if (token.startsWith('"')) {
+            cls = token.endsWith(":") ? "j-key" : "j-str";
+          } else if (token === "true" || token === "false") {
+            cls = "j-bool";
+          } else if (token === "null") {
+            cls = "j-null";
+          }
+          frag.appendChild(createEl("span", cls, token));
+          lastIndex = tokenRe.lastIndex;
+        }
+        if (lastIndex < raw.length) {
+          frag.appendChild(document.createTextNode(raw.slice(lastIndex)));
+        }
+        container.replaceChildren(frag);
       }
 
       function showError(msg) {
         if (!msg) {
-          el.errorBanner.style.display = "none";
+          el.errorBanner.classList.remove("visible");
           el.errorBanner.textContent = "";
           return;
         }
         el.errorBanner.textContent = msg;
-        el.errorBanner.style.display = "block";
+        el.errorBanner.classList.add("visible");
       }
 
       function setBusy(busy) {
@@ -1291,15 +1323,41 @@
         }
       }
 
+      function cardStatusClass(status) {
+        switch (status) {
+          case "passed": return "status-passed";
+          case "escalated": return "status-escalated";
+          case "blocked": return "status-blocked";
+          default: return "status-skipped";
+        }
+      }
+
+      function renderIdlePipeline() {
+        const frag = document.createDocumentFragment();
+        idlePipelineSteps.forEach(function (step, idx) {
+          const card = createEl("div", "step-card");
+          const head = createEl("div", "step-head");
+          head.appendChild(createEl("span", "step-num", "STEP 0" + (idx + 1)));
+          head.appendChild(createEl("span", "badge badge-skipped", "IDLE"));
+          card.appendChild(head);
+          card.appendChild(createEl("div", "step-name", step.name));
+          card.appendChild(createEl("div", "step-detail", step.detail));
+          card.appendChild(createEl("div", "step-foot", "-- ms"));
+          frag.appendChild(card);
+        });
+        el.pipelineSteps.replaceChildren(frag);
+      }
+
       function renderPipeline(turn) {
         if (!turn) {
           el.pipelineSubtitle.textContent = "Send an event or pick a one-click scenario to inspect each stage";
-          el.pipelineMetaBadge.innerHTML = "";
+          el.pipelineMetaBadge.replaceChildren();
+          renderIdlePipeline();
           return;
         }
         const r = turn.response;
         const chLabel = r.channel === "wecom" ? "WeCom" : "Feishu";
-        el.pipelineSubtitle.textContent = chLabel + " · " + r.event_id + " · Total " + r.total_duration_ms.toFixed(2) + " ms";
+        el.pipelineSubtitle.textContent = chLabel + " · " + String(r.event_id || "") + " · Total " + formatDurationMs(r.total_duration_ms) + " ms";
 
         let outcomeCls = "badge-passed";
         let outcomeText = "ANSWERED";
@@ -1310,25 +1368,27 @@
           outcomeCls = "badge-blocked";
           outcomeText = "DEDUPLICATED";
         }
-        el.pipelineMetaBadge.innerHTML = '<span class="badge ' + outcomeCls + '">' + outcomeText + "</span>";
+        el.pipelineMetaBadge.replaceChildren(createEl("span", "badge " + outcomeCls, outcomeText));
 
-        const stepsHtml = (r.pipeline || []).map(function (step, idx) {
+        const frag = document.createDocumentFragment();
+        (r.pipeline || []).forEach(function (step, idx) {
           const num = "STEP 0" + (idx + 1);
-          const status = step.status || "skipped";
-          const ms = typeof step.duration_ms === "number" ? step.duration_ms.toFixed(2) + " ms" : "-- ms";
-          return (
-            '<div class="step-card status-' + escapeHtml(status) + '">' +
-              '<div class="step-head">' +
-                '<span class="step-num">' + num + "</span>" +
-                '<span class="badge ' + badgeClassForStatus(status) + '">' + escapeHtml(status) + "</span>" +
-              "</div>" +
-              '<div class="step-name">' + escapeHtml(step.name) + "</div>" +
-              '<div class="step-detail">' + escapeHtml(step.detail) + "</div>" +
-              '<div class="step-foot">latency: ' + escapeHtml(ms) + "</div>" +
-            "</div>"
-          );
-        }).join("");
-        el.pipelineSteps.innerHTML = stepsHtml;
+          const status = step && step.status ? String(step.status) : "skipped";
+          const ms = typeof step.duration_ms === "number" && Number.isFinite(step.duration_ms)
+            ? step.duration_ms.toFixed(2) + " ms"
+            : "-- ms";
+
+          const card = createEl("div", "step-card " + cardStatusClass(status));
+          const head = createEl("div", "step-head");
+          head.appendChild(createEl("span", "step-num", num));
+          head.appendChild(createEl("span", "badge " + badgeClassForStatus(status), status));
+          card.appendChild(head);
+          card.appendChild(createEl("div", "step-name", step.name || ""));
+          card.appendChild(createEl("div", "step-detail", step.detail || ""));
+          card.appendChild(createEl("div", "step-foot", "latency: " + ms));
+          frag.appendChild(card);
+        });
+        el.pipelineSteps.replaceChildren(frag);
       }
 
       function renderJson(turn) {
@@ -1336,7 +1396,7 @@
           el.jsonOutput.textContent = "// Structured simulation output will appear here...";
           return;
         }
-        el.jsonOutput.innerHTML = formatJsonHighlight(turn.response);
+        renderHighlightedJson(el.jsonOutput, turn.response);
       }
 
       function renderChat() {
@@ -1344,57 +1404,84 @@
         el.turnCount.textContent = count + (count === 1 ? " event" : " events");
 
         if (count === 0) {
-          el.chatList.innerHTML =
-            '<div class="empty-state" id="chat-empty">' +
-              "<strong>No simulated events yet</strong>" +
-              "Trigger a Knowledge Base Q&amp;A, Human Escalation, or Duplicate Replay from the left panel." +
-            "</div>";
+          const empty = createEl("div", "empty-state");
+          empty.id = "chat-empty";
+          empty.appendChild(createEl("strong", "", "No simulated events yet"));
+          empty.appendChild(document.createTextNode("Trigger a Knowledge Base Q&A, Human Escalation, or Duplicate Replay from the left panel."));
+          el.chatList.replaceChildren(empty);
           return;
         }
 
-        const html = state.turns.map(function (turn, idx) {
+        const frag = document.createDocumentFragment();
+        state.turns.forEach(function (turn, idx) {
           const r = turn.response;
           const isSelected = idx === state.selectedIndex;
           const chLabel = r.channel === "wecom" ? "WeCom" : "Feishu";
 
           let botClass = "bubble bot";
-          let botBadge = '<span class="badge badge-passed">Dify RAG</span>';
+          let badgeClass = "badge badge-passed";
+          let badgeLabel = "Dify RAG";
           if (r.outcome === "escalated") {
             botClass += " escalated";
-            botBadge = '<span class="badge badge-escalated">n8n Escalated</span>';
+            badgeClass = "badge badge-escalated";
+            badgeLabel = "n8n Escalated";
           } else if (r.outcome === "deduplicated") {
             botClass += " deduplicated";
-            botBadge = '<span class="badge badge-blocked">Dedup Guard</span>';
+            badgeClass = "badge badge-blocked";
+            badgeLabel = "Dedup Guard";
           }
 
-          let hmacHtml = "";
+          const group = createEl("div", "turn-group" + (isSelected ? " selected" : ""));
+          group.setAttribute("data-turn-index", String(idx));
+
+          const userRow = createEl("div", "bubble-row user");
+          const userMeta = createEl("div", "bubble-meta");
+          userMeta.appendChild(createEl("span", "", chLabel));
+          userMeta.appendChild(createEl("span", "", "·"));
+          userMeta.appendChild(createEl("span", "", r.user_id || ""));
+          userMeta.appendChild(createEl("span", "", "·"));
+          userMeta.appendChild(createEl("span", "", r.event_id || ""));
+          userRow.appendChild(userMeta);
+          userRow.appendChild(createEl("div", "bubble user", turn.text));
+          group.appendChild(userRow);
+
+          const botRow = createEl("div", "bubble-row bot");
+          const botMeta = createEl("div", "bubble-meta");
+          botMeta.appendChild(createEl("span", badgeClass, badgeLabel));
+          botMeta.appendChild(createEl("span", "", formatDurationMs(r.total_duration_ms) + " ms"));
+          botRow.appendChild(botMeta);
+
+          const botBubble = createEl("div", botClass);
+          botBubble.appendChild(document.createTextNode(String(r.reply || "")));
+
           if (r.escalation) {
             const esc = r.escalation;
             const shortSig = esc.signature_preview && esc.signature_preview.length > 44
               ? esc.signature_preview.slice(0, 44) + "..."
               : (esc.signature_preview || "");
-            hmacHtml =
-              '<div class="hmac-box">' +
-                '<div class="hmac-row"><span class="hmac-k">Ticket:</span><span class="hmac-v green">' + escapeHtml(esc.ticket_id) + '</span><span class="hmac-k">· Workflow:</span><span>' + escapeHtml(esc.target_workflow) + "</span></div>" +
-                '<div class="hmac-row"><span class="hmac-k">' + escapeHtml(esc.signature_header) + ':</span><span class="hmac-v">' + escapeHtml(shortSig) + "</span></div>" +
-              "</div>";
+            const hmacBox = createEl("div", "hmac-box");
+
+            const row1 = createEl("div", "hmac-row");
+            row1.appendChild(createEl("span", "hmac-k", "Ticket:"));
+            row1.appendChild(createEl("span", "hmac-v green", esc.ticket_id || ""));
+            row1.appendChild(createEl("span", "hmac-k", "· Workflow:"));
+            row1.appendChild(createEl("span", "", esc.target_workflow || ""));
+            hmacBox.appendChild(row1);
+
+            const row2 = createEl("div", "hmac-row");
+            row2.appendChild(createEl("span", "hmac-k", String(esc.signature_header || "X-Signature-256") + ":"));
+            row2.appendChild(createEl("span", "hmac-v", shortSig));
+            hmacBox.appendChild(row2);
+
+            botBubble.appendChild(hmacBox);
           }
 
-          return (
-            '<div class="turn-group' + (isSelected ? " selected" : "") + '" data-turn-index="' + idx + '">' +
-              '<div class="bubble-row user">' +
-                '<div class="bubble-meta"><span>' + escapeHtml(chLabel) + "</span><span>·</span><span>" + escapeHtml(r.user_id) + "</span><span>·</span><span>" + escapeHtml(r.event_id) + "</span></div>" +
-                '<div class="bubble user">' + escapeHtml(turn.text) + "</div>" +
-              "</div>" +
-              '<div class="bubble-row bot">' +
-                '<div class="bubble-meta">' + botBadge + "<span>" + escapeHtml(r.total_duration_ms.toFixed(2)) + " ms</span></div>" +
-                '<div class="' + botClass + '">' + escapeHtml(r.reply) + hmacHtml + "</div>" +
-              "</div>" +
-            "</div>"
-          );
-        }).join("");
+          botRow.appendChild(botBubble);
+          group.appendChild(botRow);
+          frag.appendChild(group);
+        });
 
-        el.chatList.innerHTML = html;
+        el.chatList.replaceChildren(frag);
         el.chatList.scrollTop = el.chatList.scrollHeight;
       }
 
@@ -1422,9 +1509,17 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload)
           });
-          const data = await res.json();
+          let data = null;
+          try {
+            data = await res.json();
+          } catch (_) {
+            data = null;
+          }
           if (!res.ok) {
-            throw new Error(data.error || ("Simulation failed with HTTP " + res.status));
+            throw new Error((data && data.error) || ("Simulation failed with HTTP " + res.status));
+          }
+          if (!data || typeof data !== "object") {
+            throw new Error("Received unexpected empty simulation response");
           }
 
           state.lastEventId = data.event_id;
@@ -1438,6 +1533,9 @@
           }
 
           state.turns.push({ text: payload.text, response: data });
+          if (state.turns.length > maxTurns) {
+            state.turns.shift();
+          }
           selectTurn(state.turns.length - 1);
           await fetchHealth();
           return data;
