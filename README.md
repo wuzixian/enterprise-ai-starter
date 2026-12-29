@@ -1,8 +1,8 @@
 # Enterprise AI Starter
 
-> **Dify + n8n + 飞书 / 企业微信 一键私有化企业 AI 交付脚手架**
+> **Dify + n8n + 飞书 / 企业微信 一键私有化企业 AI 开源脚手架**
 
-面向国内中小企业私有化 AI 知识库与智能客服落地场景，提供**零第三方 Go 依赖、生产级异步 IM 桥接网关**、**2 套开箱即用的 n8n 业务闭环工作流**、**安全加固的 Docker Compose 编排**，以及可直接用于商务交付的**调研避坑问卷与分档报价验收清单**。
+面向企业私有化 AI 知识库与智能客服落地场景，提供**零第三方 Go 依赖、生产级异步 IM 桥接网关**、**2 套开箱即用的 n8n 业务闭环工作流**、**安全加固的 Docker Compose 编排**，以及**零前端构建依赖的内置交互式 Web 演示控制台**。
 
 ---
 
@@ -21,14 +21,12 @@
   - 所有容器端口默认仅绑定 `127.0.0.1`（需经 Nginx/Caddy HTTPS 反向代理对外暴露），启用 `no-new-privileges`、非 root Alpine 运行时镜像与 `stop_grace_period`。
 - **零前端构建依赖的交互式 Web 演示台（`internal/demo`）**：
   - 使用 `go:embed` 内嵌单文件控制台，默认 fail-closed 关闭（`BRIDGE_DEMO_ENABLED=false`），开启后可直接在浏览器访问 `/demo` 实时演示飞书/企微渠道切换、知识库问答、关键词转人工（含 HMAC-SHA256 签名预览）、TTL 去重重放拦截与 `/healthz` 运行指标。
-- **商业接单交付文档包（`docs/`）**：
-  - [接单前避坑调研问卷](docs/intake-questionnaire.md) 与 [标准分档报价与验收清单](docs/delivery-checklist.md)。
 
 ---
 
 ## 交互式演示控制台（`/demo`）
 
-无需配置任何外部密钥或前端构建工具链，一键启动后即可打开 `http://127.0.0.1:8090/demo` 直观向客户演示完整异步链路（验签防重放 → TTL 去重缓存 → 有界 Worker 池 → Dify RAG 问答 / n8n HMAC-SHA256 转人工工单）：
+无需配置任何外部密钥或前端构建工具链，一键启动后即可打开 `http://127.0.0.1:8090/demo` 直观体验完整异步链路（验签防重放 → TTL 去重缓存 → 有界 Worker 池 → Dify RAG 问答 / n8n HMAC-SHA256 转人工工单）：
 
 ![Interactive Demo Console](docs/assets/demo-console.png)
 
@@ -253,10 +251,8 @@ BRIDGE_DEMO_ENABLED=true go run ./cmd/bridge
 │   ├── escalation-to-feishu-bitable.json # n8n 模板：转人工验签 -> 飞书多维表格 + 值班群告警
 │   └── daily-qa-digest.json              # n8n 模板：每日定时汇总 -> Dify 生成日报 -> 推送管理群
 ├── docs/
-│   ├── assets/
-│   │   └── demo-console.png              # 交互式 Web 演示控制台实跑高清截图
-│   ├── intake-questionnaire.md           # 接单前避坑调研问卷
-│   └── delivery-checklist.md             # 标准分档报价、交付物验收清单与运维边界
+│   └── assets/
+│       └── demo-console.png              # 交互式 Web 演示控制台实跑高清截图
 ├── Dockerfile                            # 多阶段非 root Alpine 镜像（含 HEALTHCHECK）
 ├── .dockerignore
 ├── docker-compose.yml                    # postgres(pgvector) + redis + n8n + im-bridge 编排
@@ -264,10 +260,3 @@ BRIDGE_DEMO_ENABLED=true go run ./cmd/bridge
 ├── Makefile                              # 常用开发、测试与部署快捷命令
 └── go.mod
 ```
-
----
-
-## 商业交付文档
-
-- 需求沟通与风险排查：[docs/intake-questionnaire.md](docs/intake-questionnaire.md)
-- 报价参考、验收清单与运维边界：[docs/delivery-checklist.md](docs/delivery-checklist.md)
