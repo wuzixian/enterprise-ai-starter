@@ -16,6 +16,7 @@ import (
 	"github.com/wuzixian/enterprise-ai-starter/internal/bridge"
 	"github.com/wuzixian/enterprise-ai-starter/internal/config"
 	"github.com/wuzixian/enterprise-ai-starter/internal/dedup"
+	"github.com/wuzixian/enterprise-ai-starter/internal/demo"
 	"github.com/wuzixian/enterprise-ai-starter/internal/dify"
 	"github.com/wuzixian/enterprise-ai-starter/internal/feishu"
 	"github.com/wuzixian/enterprise-ai-starter/internal/n8n"
@@ -234,5 +235,116 @@ func TestServerAsyncFlowAndGracefulShutdownDrainsPool(t *testing.T) {
 	if !slowDify.done.Load() || !msgr.replied.Load() {
 		t.Fatalf("expected in-flight job to drain completely before shutdown returned (done=%v, replied=%v)",
 			slowDify.done.Load(), msgr.replied.Load())
+	}
+}
+
+func TestDemoRoutesFailClosedWhenDisabled(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+	cfg, _ := config.Load(nil, nil)
+	cache := dedup.New(time.Minute, 100, dedup.WithCleanupInterval(0))
+	pool := bridge.NewPool(2, 8, logger)
+	demoH := demo.NewHandler(cfg, cache, pool, nil, nil, logger)
+
+	srv := New(Dependencies{
+		ListenAddr:  "127.0.0.1:0",
+		Pool:        pool,
+		Dedup:       cache,
+		DemoEnabled: false, // fail-closed even if DemoHandler is non-nil
+		DemoHandler: demoH,
+		Logger:      logger,
+	})
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	recUI := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recUI, httptest.NewRequest(http.MethodGet, "/demo", nil))
+	if recUI.Code != http.StatusNotFound {
+		t.Fatalf("GET /demo with DemoEnabled=false status = %d, want 404", recUI.Code)
+	}
+
+	recAPI := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recAPI, httptest.NewRequest(
+		http.MethodPost,
+		"/demo/api/simulate",
+		strings.NewReader(`{"channel":"feishu","text":"hello"}`),
+	))
+	if recAPI.Code != http.StatusNotFound {
+		t.Fatalf("POST /demo/api/simulate with DemoEnabled=false status = %d, want 404", recAPI.Code)
+	}
+}
+
+func TestDemoRoutesEnabledEndToEnd(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+	cfg, _ := config.Load(nil, nil)
+	cfg.DemoEnabled = true
+	cache := dedup.New(time.Minute, 100, dedup.WithCleanupInterval(0))
+	pool := bridge.NewPool(2, 8, logger)
+	demoH := demo.NewHandler(cfg, cache, pool, nil, nil, logger)
+
+	srv := New(Dependencies{
+		ListenAddr:  "127.0.0.1:0",
+		Pool:        pool,
+		Dedup:       cache,
+		DemoEnabled: true,
+		DemoHandler: demoH,
+		Logger:      logger,
+	})
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	// 1. GET /demo returns 200 HTML
+	recUI := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recUI, httptest.NewRequest(http.MethodGet, "/demo", nil))
+	if recUI.Code != http.StatusOK {
+		t.Fatalf("GET /demo status = %d, want 200", recUI.Code)
+	}
+
+	// 2. POST /demo/api/simulate Q&A
+	qaReq := httptest.NewRequest(http.MethodPost, "/demo/api/simulate", strings.NewReader(`{"channel":"feishu","event_id":"evt_srv_1","text":"Annual leave policy?"}`))
+	recQA := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recQA, qaReq)
+	if recQA.Code != http.StatusOK {
+		t.Fatalf("Q&A status = %d, want 200; body=%s", recQA.Code, recQA.Body.String())
+	}
+
+	// 3. POST /demo/api/simulate duplicate replay
+	dupReq := httptest.NewRequest(http.MethodPost, "/demo/api/simulate", strings.NewReader(`{"channel":"feishu","event_id":"evt_srv_1","text":"Annual leave policy?"}`))
+	recDup := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recDup, dupReq)
+	if recDup.Code != http.StatusOK {
+		t.Fatalf("replay status = %d, want 200", recDup.Code)
+	}
+	var dupResp demo.SimulateResponse
+	if err := json.Unmarshal(recDup.Body.Bytes(), &dupResp); err != nil || !dupResp.Deduplicated {
+		t.Fatalf("expected deduplicated=true, got body=%s", recDup.Body.String())
+	}
+
+	// 4. POST /demo/api/simulate escalation
+	escReq := httptest.NewRequest(http.MethodPost, "/demo/api/simulate", strings.NewReader(`{"channel":"wecom","event_id":"evt_srv_2","text":"Need human agent"}`))
+	recEsc := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recEsc, escReq)
+	if recEsc.Code != http.StatusOK {
+		t.Fatalf("escalation status = %d, want 200", recEsc.Code)
+	}
+	var escResp demo.SimulateResponse
+	if err := json.Unmarshal(recEsc.Body.Bytes(), &escResp); err != nil || !escResp.Escalated {
+		t.Fatalf("expected escalated=true, got body=%s", recEsc.Body.String())
+	}
+
+	// 5. Oversized body (> 64 KiB) returns 413
+	bigReq := httptest.NewRequest(http.MethodPost, "/demo/api/simulate", strings.NewReader(`{"channel":"feishu","text":"`+strings.Repeat("a", 70*1024)+`"}`))
+	recBig := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recBig, bigReq)
+	if recBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized status = %d, want 413", recBig.Code)
+	}
+
+	// 6. /healthz reflects the 2 cached dedup entries
+	recHealth := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recHealth, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	var health map[string]any
+	if err := json.Unmarshal(recHealth.Body.Bytes(), &health); err != nil {
+		t.Fatalf("unmarshal /healthz: %v", err)
+	}
+	if entries, ok := health["dedup_entries"].(float64); !ok || int(entries) != 2 {
+		t.Fatalf("/healthz dedup_entries = %v, want 2", health["dedup_entries"])
 	}
 }

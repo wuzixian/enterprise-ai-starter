@@ -19,8 +19,20 @@
   - `daily-qa-digest.json`：每日 09:00 定时拉取昨日工单 → 统计指标并调用 Dify 生成中文结构化日报 → 推送管理群。
 - **默认安全加固的私有化编排**：
   - 所有容器端口默认仅绑定 `127.0.0.1`（需经 Nginx/Caddy HTTPS 反向代理对外暴露），启用 `no-new-privileges`、非 root Alpine 运行时镜像与 `stop_grace_period`。
+- **零前端构建依赖的交互式 Web 演示台（`internal/demo`）**：
+  - 使用 `go:embed` 内嵌单文件控制台，默认 fail-closed 关闭（`BRIDGE_DEMO_ENABLED=false`），开启后可直接在浏览器访问 `/demo` 实时演示飞书/企微渠道切换、知识库问答、关键词转人工（含 HMAC-SHA256 签名预览）、TTL 去重重放拦截与 `/healthz` 运行指标。
 - **商业接单交付文档包（`docs/`）**：
   - [接单前避坑调研问卷](docs/intake-questionnaire.md) 与 [标准分档报价与验收清单](docs/delivery-checklist.md)。
+
+---
+
+## 交互式演示控制台（`/demo`）
+
+无需配置任何外部密钥或前端构建工具链，一键启动后即可打开 `http://127.0.0.1:8090/demo` 直观向客户演示完整异步链路（验签防重放 → TTL 去重缓存 → 有界 Worker 池 → Dify RAG 问答 / n8n HMAC-SHA256 转人工工单）：
+
+![Interactive Demo Console](docs/assets/demo-console.png)
+
+> **安全说明（fail-closed）**：二进制默认关闭演示控制台（`BRIDGE_DEMO_ENABLED=false`，访问 `/demo` 与 `/demo/api/simulate` 均返回 `404`）。`docker-compose.yml` 与 `.env.example` 为本地快速体验默认开启了 `BRIDGE_DEMO_ENABLED=true`，**生产环境部署务必保持 `BRIDGE_DEMO_ENABLED=false`**。
 
 ---
 
@@ -126,6 +138,8 @@ cp .env.example .env
 make up
 # 验证网关健康状态
 curl -s http://127.0.0.1:8090/healthz
+# 浏览器打开内置交互式演示控制台（仅本地演示开启，生产环境请设 BRIDGE_DEMO_ENABLED=false）
+open http://127.0.0.1:8090/demo
 ```
 
 ### 3. 导入 n8n 工作流
@@ -147,7 +161,9 @@ curl -s http://127.0.0.1:8090/healthz
 ```bash
 make test    # 全量离线单测（含 -race 竞态检测，零外部网络依赖）
 make build   # 编译静态二进制到 bin/enterprise-ai-bridge
-make run     # 本地默认监听 127.0.0.1:8090
+make run     # 本地默认监听 127.0.0.1:8090（默认关闭 /demo）
+# 开启本地交互式演示控制台（http://127.0.0.1:8090/demo）
+BRIDGE_DEMO_ENABLED=true go run ./cmd/bridge
 ```
 
 ---
@@ -206,8 +222,10 @@ make run     # 本地默认监听 127.0.0.1:8090
 | `-dedup-ttl` | `BRIDGE_DEDUP_TTL` | `10m` | 事件去重缓存有效期 |
 | `-dedup-max-entries` | `BRIDGE_DEDUP_MAX_ENTRIES` | `10000` | 事件去重缓存容量上限（防 OOM） |
 | `-escalation-keywords` | `BRIDGE_ESCALATION_KEYWORDS` | `转人工,人工客服,找人工,投诉,human,agent` | 触发转人工的逗号分隔关键词列表（忽略大小写） |
+| `-demo-enabled` | `BRIDGE_DEMO_ENABLED` | `false` | 是否启用内置 Web 演示台（`GET /demo` 与 `POST /demo/api/simulate`；默认关闭返回 `404`，生产环境务必保持 `false`） |
 
 > **安全默认策略（fail-closed）**：
+> - **演示控制台默认关闭**：`BRIDGE_DEMO_ENABLED` 默认为 `false`，未显式开启时 `GET /demo` 与 `POST /demo/api/simulate` 均返回 `404 Not Found`；生产环境务必保持关闭。
 > - **飞书回调鉴权**：当 `FEISHU_ENCRYPT_KEY` 与 `FEISHU_VERIFICATION_TOKEN` 同时为空时，`/webhooks/feishu` 直接返回 `503 Service Unavailable`（与企微通道行为一致），拒绝任何未鉴权回调进入处理链路。
 > - **n8n Webhook 验签**：自托管 n8n 必须配置 `NODE_FUNCTION_ALLOW_BUILTIN=crypto`；`N8N_WEBHOOK_SECRET` 为空时工作流默认返回 `401`，生产部署务必将演示默认值替换为强随机密钥。
 
@@ -224,6 +242,7 @@ make run     # 本地默认监听 127.0.0.1:8090
 │   ├── bridge/                           # 有界异步 Worker Pool（含 panic 恢复与 drain）
 │   ├── config/                           # 三级优先级配置加载与 slog.LogValuer 脱敏
 │   ├── dedup/                            # 并发安全 TTL + 容量上限去重缓存
+│   ├── demo/                             # 零依赖 go:embed 交互式 Web 演示控制台（默认 fail-closed 关闭）
 │   ├── dify/                             # Dify blocking Chat API 客户端
 │   ├── feishu/                           # 飞书事件校验/解密/回调处理与 Open API 回发
 │   ├── n8n/                              # n8n HMAC-SHA256 签名 Webhook 客户端（含重试）
@@ -234,6 +253,8 @@ make run     # 本地默认监听 127.0.0.1:8090
 │   ├── escalation-to-feishu-bitable.json # n8n 模板：转人工验签 -> 飞书多维表格 + 值班群告警
 │   └── daily-qa-digest.json              # n8n 模板：每日定时汇总 -> Dify 生成日报 -> 推送管理群
 ├── docs/
+│   ├── assets/
+│   │   └── demo-console.png              # 交互式 Web 演示控制台实跑高清截图
 │   ├── intake-questionnaire.md           # 接单前避坑调研问卷
 │   └── delivery-checklist.md             # 标准分档报价、交付物验收清单与运维边界
 ├── Dockerfile                            # 多阶段非 root Alpine 镜像（含 HEALTHCHECK）

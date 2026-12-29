@@ -28,6 +28,7 @@ func TestLoadPrecedenceFlagOverEnvOverDefault(t *testing.T) {
 		"BRIDGE_QUEUE_SIZE":          "512",
 		"BRIDGE_DEDUP_TTL":           "5m",
 		"BRIDGE_ESCALATION_KEYWORDS": "人工,VIP,投诉",
+		"BRIDGE_DEMO_ENABLED":        "true",
 	}
 
 	args := []string{
@@ -35,6 +36,7 @@ func TestLoadPrecedenceFlagOverEnvOverDefault(t *testing.T) {
 		"-dify-api-key", "flag-dify-secret",
 		"-worker-count", "4",
 		"-escalation-keywords", "人工,投诉,人工",
+		"--demo-enabled=false",
 	}
 
 	cfg, err := Load(args, func(k string) string { return envMap[k] })
@@ -65,6 +67,41 @@ func TestLoadPrecedenceFlagOverEnvOverDefault(t *testing.T) {
 	}
 	if len(cfg.EscalationKeywords) != 2 {
 		t.Fatalf("EscalationKeywords = %v, want deduplicated 2 entries", cfg.EscalationKeywords)
+	}
+	if cfg.DemoEnabled {
+		t.Fatalf("DemoEnabled = true, want flag override false")
+	}
+}
+
+func TestLoadDemoEnabledEnvAndDefault(t *testing.T) {
+	cfgDefault, err := Load(nil, nil)
+	if err != nil {
+		t.Fatalf("Load(nil, nil) error: %v", err)
+	}
+	if cfgDefault.DemoEnabled {
+		t.Fatalf("default DemoEnabled = true, want false (fail-closed)")
+	}
+
+	cfgEnv, err := Load(nil, func(k string) string {
+		if k == "BRIDGE_DEMO_ENABLED" {
+			return "true"
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatalf("Load(env BRIDGE_DEMO_ENABLED=true) error: %v", err)
+	}
+	if !cfgEnv.DemoEnabled {
+		t.Fatalf("DemoEnabled = false, want true from env")
+	}
+
+	if _, err := Load(nil, func(k string) string {
+		if k == "BRIDGE_DEMO_ENABLED" {
+			return "not-a-bool"
+		}
+		return ""
+	}); err == nil {
+		t.Fatalf("expected error for invalid BRIDGE_DEMO_ENABLED")
 	}
 }
 

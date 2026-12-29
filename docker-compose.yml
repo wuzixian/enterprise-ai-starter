@@ -120,6 +120,8 @@ services:
       BRIDGE_DEDUP_TTL: ${BRIDGE_DEDUP_TTL:-10m}
       BRIDGE_DEDUP_MAX_ENTRIES: ${BRIDGE_DEDUP_MAX_ENTRIES:-10000}
       BRIDGE_ESCALATION_KEYWORDS: ${BRIDGE_ESCALATION_KEYWORDS:-转人工,人工客服,找人工,投诉,human,agent}
+      # Enabled for turnkey local demo at http://127.0.0.1:8090/demo; MUST keep false in production!
+      BRIDGE_DEMO_ENABLED: ${BRIDGE_DEMO_ENABLED:-true}
       DIFY_BASE_URL: ${DIFY_BASE_URL:-http://host.docker.internal:8080/v1}
       DIFY_API_KEY: ${DIFY_API_KEY:-}
       DIFY_TIMEOUT: ${DIFY_TIMEOUT:-30s}

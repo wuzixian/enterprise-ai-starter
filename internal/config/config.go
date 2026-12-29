@@ -75,6 +75,9 @@ type Config struct {
 	DedupTTL           time.Duration
 	DedupMaxEntries    int
 	EscalationKeywords []string
+
+	// Interactive demo console (fail-closed by default; keep false in production)
+	DemoEnabled bool
 }
 
 // LoadDefault parses configuration from os.Args[1:] and os.Getenv.
@@ -129,6 +132,7 @@ func Load(args []string, getenv func(string) string) (*Config, error) {
 	fs.DurationVar(&cfg.DedupTTL, "dedup-ttl", cfg.DedupTTL, "Event deduplication cache TTL")
 	fs.IntVar(&cfg.DedupMaxEntries, "dedup-max-entries", cfg.DedupMaxEntries, "Maximum entries in deduplication cache")
 	fs.StringVar(&keywordsCSV, "escalation-keywords", keywordsCSV, "Comma-separated keywords that trigger human escalation")
+	fs.BoolVar(&cfg.DemoEnabled, "demo-enabled", cfg.DemoEnabled, "Enable interactive web demo console at /demo (keep false in production)")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, fmt.Errorf("parse flags: %w", err)
@@ -199,6 +203,18 @@ func applyEnv(cfg *Config, getenv func(string) string) error {
 		*dst = d
 		return nil
 	}
+	setBool := func(key string, dst *bool) error {
+		v := strings.TrimSpace(getenv(key))
+		if v == "" {
+			return nil
+		}
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("invalid %s=%q: %w", key, v, err)
+		}
+		*dst = b
+		return nil
+	}
 
 	setStr("BRIDGE_LISTEN_ADDR", &cfg.ListenAddr)
 	setStr("BRIDGE_LOG_LEVEL", &cfg.LogLevel)
@@ -250,6 +266,9 @@ func applyEnv(cfg *Config, getenv func(string) string) error {
 	}
 	if kw := strings.TrimSpace(getenv("BRIDGE_ESCALATION_KEYWORDS")); kw != "" {
 		cfg.EscalationKeywords = splitKeywords(kw)
+	}
+	if err := setBool("BRIDGE_DEMO_ENABLED", &cfg.DemoEnabled); err != nil {
+		return err
 	}
 	return nil
 }
@@ -411,6 +430,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("dedup_ttl", c.DedupTTL),
 		slog.Int("dedup_max_entries", c.DedupMaxEntries),
 		slog.Any("escalation_keywords", c.EscalationKeywords),
+		slog.Bool("demo_enabled", c.DemoEnabled),
 	)
 }
 

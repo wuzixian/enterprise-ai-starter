@@ -11,6 +11,7 @@ import (
 	"github.com/wuzixian/enterprise-ai-starter/internal/bridge"
 	"github.com/wuzixian/enterprise-ai-starter/internal/config"
 	"github.com/wuzixian/enterprise-ai-starter/internal/dedup"
+	"github.com/wuzixian/enterprise-ai-starter/internal/demo"
 	"github.com/wuzixian/enterprise-ai-starter/internal/dify"
 	"github.com/wuzixian/enterprise-ai-starter/internal/feishu"
 	"github.com/wuzixian/enterprise-ai-starter/internal/n8n"
@@ -66,12 +67,20 @@ func run() error {
 		return fmt.Errorf("init wecom handler: %w", err)
 	}
 
+	var demoHandler *demo.Handler
+	if cfg.DemoEnabled {
+		demoHandler = demo.NewHandler(cfg, dedupCache, pool, difyClient, n8nClient, logger)
+		logger.Warn("[Bridge] interactive demo console enabled at /demo — keep BRIDGE_DEMO_ENABLED=false in production")
+	}
+
 	srv := server.New(server.Dependencies{
 		ListenAddr:    cfg.ListenAddr,
 		Pool:          pool,
 		Dedup:         dedupCache,
 		FeishuHandler: feishuHandler,
 		WeComHandler:  wecomHandler,
+		DemoEnabled:   cfg.DemoEnabled,
+		DemoHandler:   demoHandler,
 		Logger:        logger,
 	})
 

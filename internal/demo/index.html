@@ -1,0 +1,1576 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Enterprise AI Starter · Interactive Demo Console</title>
+  <style>
+    :root {
+      --bg-canvas: #f4f6fb;
+      --bg-surface: #ffffff;
+      --bg-subtle: #f8fafc;
+      --bg-code: #0c1222;
+      --border-soft: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --brand-500: #4f46e5;
+      --brand-600: #4338ca;
+      --brand-50: #eef2ff;
+      --brand-200: #c7d2fe;
+      --emerald-600: #059669;
+      --emerald-50: #ecfdf5;
+      --emerald-200: #a7f3d0;
+      --amber-700: #b45309;
+      --amber-50: #fffbeb;
+      --amber-200: #fde68a;
+      --violet-700: #6d28d9;
+      --violet-50: #f5f3ff;
+      --violet-200: #ddd6fe;
+      --rose-600: #e11d48;
+      --rose-50: #fff1f2;
+      --radius-lg: 14px;
+      --radius-md: 10px;
+      --radius-sm: 7px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 4px 16px -2px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #1e1b4b 100%);
+      color: #f8fafc;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .topbar-inner {
+      max-width: 1408px;
+      margin: 0 auto;
+      padding: 11px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #6366f1 0%, #2563eb 100%);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 10px rgba(99, 102, 241, 0.45);
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-sub {
+      font-size: 11.5px;
+      color: #94a3b8;
+      margin-top: 1px;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      background: rgba(255, 255, 255, 0.08);
+      color: #e2e8f0;
+      white-space: nowrap;
+    }
+
+    .pill-live {
+      background: rgba(16, 185, 129, 0.14);
+      border-color: rgba(52, 211, 153, 0.35);
+      color: #a7f3d0;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.28);
+    }
+
+    .dot.error {
+      background: #f43f5e;
+      box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.28);
+    }
+
+    .btn-ghost-dark {
+      appearance: none;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(255, 255, 255, 0.06);
+      color: #f1f5f9;
+      padding: 5px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn-ghost-dark:hover {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(148, 163, 184, 0.45);
+    }
+
+    .container {
+      max-width: 1408px;
+      margin: 0 auto;
+      padding: 12px 20px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .kpi-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-md);
+      padding: 9px 13px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .kpi-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .kpi-value-row {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+
+    .kpi-value {
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-meta {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .status-badge-ok {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--emerald-600);
+    }
+
+    .status-badge-err {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--rose-600);
+    }
+
+    /* Main Workspace Grid */
+    .workspace {
+      display: grid;
+      grid-template-columns: 392px minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-md);
+      overflow: hidden;
+    }
+
+    .card-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #fbfcfe;
+    }
+
+    .card-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .card-subtitle {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .card-body {
+      padding: 14px 16px;
+    }
+
+    /* Channel Switcher */
+    .section-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 7px;
+      display: block;
+    }
+
+    .segmented {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: #eef2f7;
+      padding: 3px;
+      border-radius: 10px;
+      margin-bottom: 14px;
+      border: 1px solid var(--border-soft);
+    }
+
+    .seg-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      padding: 7px 10px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+
+    .seg-btn.active {
+      background: #ffffff;
+      color: var(--brand-600);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+    }
+
+    /* Preset Buttons */
+    .preset-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 15px;
+    }
+
+    .preset-btn {
+      appearance: none;
+      width: 100%;
+      text-align: left;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-md);
+      padding: 9px 11px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+    }
+
+    .preset-btn:hover {
+      background: #ffffff;
+      border-color: var(--brand-200);
+      box-shadow: 0 2px 8px rgba(79, 70, 229, 0.08);
+    }
+
+    .preset-btn:active {
+      transform: translateY(0.5px);
+    }
+
+    .preset-btn:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+
+    .preset-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .preset-icon.qa {
+      background: var(--brand-50);
+      color: var(--brand-600);
+      border: 1px solid var(--brand-200);
+    }
+
+    .preset-icon.esc {
+      background: var(--amber-50);
+      color: var(--amber-700);
+      border: 1px solid var(--amber-200);
+    }
+
+    .preset-icon.dup {
+      background: var(--violet-50);
+      color: var(--violet-700);
+      border: 1px solid var(--violet-200);
+    }
+
+    .preset-text {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .preset-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: block;
+    }
+
+    .preset-desc {
+      font-size: 11px;
+      color: var(--text-muted);
+      display: block;
+      margin-top: 1px;
+    }
+
+    .preset-arrow {
+      color: #94a3b8;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    /* Form Controls */
+    .form-divider {
+      height: 1px;
+      background: var(--border-soft);
+      margin: 13px 0;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 9px;
+      margin-bottom: 10px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .field label {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .inline-link {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--brand-500);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .inline-link:hover {
+      text-decoration: underline;
+    }
+
+    input[type="text"], textarea {
+      width: 100%;
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      color: var(--text-primary);
+      background: #ffffff;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    input.mono {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+
+    input[type="text"]:focus, textarea:focus {
+      outline: none;
+      border-color: var(--brand-500);
+      box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14);
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 68px;
+    }
+
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 10px 0 12px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-soft);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .checkbox-label {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .action-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn-primary {
+      flex: 1;
+      appearance: none;
+      border: none;
+      border-radius: 9px;
+      background: linear-gradient(135deg, var(--brand-500) 0%, #2563eb 100%);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 9px 14px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      box-shadow: 0 2px 8px rgba(79, 70, 229, 0.3);
+      transition: filter 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn-primary:hover {
+      filter: brightness(1.06);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+
+    .btn-secondary {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      background: #ffffff;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 9px 12px;
+      cursor: pointer;
+    }
+
+    .btn-secondary:hover {
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+    }
+
+    .error-banner {
+      display: none;
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--rose-50);
+      border: 1px solid #fecdd3;
+      color: var(--rose-600);
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    /* Right Column */
+    .right-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    /* Pipeline Stepper */
+    .pipeline-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .step-card {
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-md);
+      padding: 8px 10px;
+      background: var(--bg-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      position: relative;
+      min-width: 0;
+    }
+
+    .step-card.status-passed {
+      background: #ffffff;
+      border-color: var(--emerald-200);
+      box-shadow: inset 0 2px 0 #10b981;
+    }
+
+    .step-card.status-escalated {
+      background: #ffffff;
+      border-color: var(--amber-200);
+      box-shadow: inset 0 2px 0 #f59e0b;
+    }
+
+    .step-card.status-blocked {
+      background: #ffffff;
+      border-color: var(--violet-200);
+      box-shadow: inset 0 2px 0 #8b5cf6;
+    }
+
+    .step-card.status-skipped {
+      background: #f8fafc;
+      border-style: dashed;
+      opacity: 0.78;
+    }
+
+    .step-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .step-num {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .step-name {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-primary);
+      line-height: 1.3;
+    }
+
+    .step-detail {
+      font-size: 11px;
+      color: var(--text-secondary);
+      line-height: 1.4;
+      word-break: break-word;
+    }
+
+    .step-foot {
+      margin-top: auto;
+      padding-top: 4px;
+      font-size: 10.5px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    .badge-passed {
+      background: var(--emerald-50);
+      color: var(--emerald-600);
+      border: 1px solid var(--emerald-200);
+    }
+
+    .badge-escalated {
+      background: var(--amber-50);
+      color: var(--amber-700);
+      border: 1px solid var(--amber-200);
+    }
+
+    .badge-blocked {
+      background: var(--violet-50);
+      color: var(--violet-700);
+      border: 1px solid var(--violet-200);
+    }
+
+    .badge-skipped {
+      background: #f1f5f9;
+      color: #64748b;
+      border: 1px solid #cbd5e1;
+    }
+
+    .badge-neutral {
+      background: var(--brand-50);
+      color: var(--brand-600);
+      border: 1px solid var(--brand-200);
+    }
+
+    /* Bottom Right Split: Chat Bubbles + Sanitized JSON */
+    .output-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+      gap: 14px;
+      align-items: stretch;
+    }
+
+    .chat-list {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      height: 468px;
+      overflow-y: auto;
+      background: #f8fafd;
+    }
+
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      color: var(--text-muted);
+      max-width: 300px;
+      padding: 24px 12px;
+    }
+
+    .empty-state strong {
+      display: block;
+      color: var(--text-primary);
+      font-size: 13px;
+      margin-bottom: 4px;
+    }
+
+    .turn-group {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 7px 9px;
+      border-radius: 11px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .turn-group:hover {
+      background: rgba(255, 255, 255, 0.7);
+      border-color: var(--border-soft);
+    }
+
+    .turn-group.selected {
+      background: #ffffff;
+      border-color: var(--brand-200);
+      box-shadow: 0 2px 10px rgba(79, 70, 229, 0.08);
+    }
+
+    .bubble-row {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .bubble-row.user {
+      align-items: flex-end;
+    }
+
+    .bubble-row.bot {
+      align-items: flex-start;
+    }
+
+    .bubble-meta {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-bottom: 3px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+    }
+
+    .bubble {
+      max-width: 94%;
+      padding: 7px 10px;
+      border-radius: 11px;
+      font-size: 12px;
+      line-height: 1.42;
+      word-break: break-word;
+    }
+
+    .bubble.user {
+      background: linear-gradient(135deg, #4f46e5 0%, #2563eb 100%);
+      color: #ffffff;
+      border-bottom-right-radius: 4px;
+    }
+
+    .bubble.bot {
+      background: #ffffff;
+      color: var(--text-primary);
+      border: 1px solid var(--border-soft);
+      border-bottom-left-radius: 4px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .bubble.bot.escalated {
+      background: #fffdf5;
+      border-color: var(--amber-200);
+    }
+
+    .bubble.bot.deduplicated {
+      background: #faf8ff;
+      border-color: var(--violet-200);
+    }
+
+    .hmac-box {
+      margin-top: 8px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      line-height: 1.45;
+      overflow-x: auto;
+    }
+
+    .hmac-row {
+      display: flex;
+      gap: 6px;
+      white-space: nowrap;
+    }
+
+    .hmac-k {
+      color: #94a3b8;
+    }
+
+    .hmac-v {
+      color: #fcd34d;
+    }
+
+    .hmac-v.green {
+      color: #6ee7b7;
+    }
+
+    /* JSON Viewer */
+    .json-panel {
+      background: var(--bg-code);
+      color: #e2e8f0;
+      font-family: var(--font-mono);
+      font-size: 10.8px;
+      line-height: 1.45;
+      padding: 11px 13px;
+      margin: 0;
+      height: 468px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      tab-size: 2;
+    }
+
+    .j-key { color: #93c5fd; }
+    .j-str { color: #86efac; }
+    .j-num { color: #fcd34d; }
+    .j-bool { color: #f472b6; }
+    .j-null { color: #94a3b8; }
+
+    .btn-mini {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: #ffffff;
+      color: var(--text-secondary);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-mini:hover {
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+    }
+
+    @media (max-width: 1160px) {
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+      .pipeline-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .output-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .pipeline-grid {
+        grid-template-columns: 1fr;
+      }
+      .form-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+            <path d="M2 17l10 5 10-5"/>
+            <path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Enterprise AI Starter <span class="pill" style="font-size:10.5px;padding:2px 8px;">Go IM Bridge</span></div>
+          <div class="brand-sub">Zero-dependency embedded console · Feishu / WeCom → Dify RAG &amp; n8n HMAC Escalation</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span class="pill">Demo Mode · Fail-Closed in Prod</span>
+        <span class="pill pill-live" id="health-pill"><span class="dot" id="health-dot"></span><span id="health-pill-text">GET /healthz · Live</span></span>
+        <button class="btn-ghost-dark" id="refresh-health-btn" type="button" title="Refresh /healthz metrics">Refresh</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Top Live Status Strip -->
+    <section class="kpi-grid" aria-label="Service health metrics">
+      <div class="kpi-card">
+        <div class="kpi-label"><span>Service Status</span><span>/healthz</span></div>
+        <div class="kpi-value-row">
+          <span class="status-badge-ok" id="kpi-status"><span class="dot" id="kpi-status-dot"></span><span id="kpi-status-text">Checking...</span></span>
+        </div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span>Workers</span><span>Bounded Pool</span></div>
+        <div class="kpi-value-row">
+          <span class="kpi-value" id="kpi-workers">-</span>
+          <span class="kpi-meta">goroutines</span>
+        </div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span>Queue Depth</span><span>Backpressure</span></div>
+        <div class="kpi-value-row">
+          <span class="kpi-value" id="kpi-queue">-</span>
+          <span class="kpi-meta">pending jobs</span>
+        </div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span>In-Flight</span><span>Active</span></div>
+        <div class="kpi-value-row">
+          <span class="kpi-value" id="kpi-inflight">-</span>
+          <span class="kpi-meta">executing</span>
+        </div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span>Dedup Entries</span><span>TTL Cache</span></div>
+        <div class="kpi-value-row">
+          <span class="kpi-value" id="kpi-dedup">-</span>
+          <span class="kpi-meta">cached keys</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main 2-Column Interactive Workspace -->
+    <section class="workspace">
+      <!-- Left: Simulator Controls -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Interactive Event Simulator</div>
+            <div class="card-subtitle">Exercise real dedup cache, worker pool &amp; routing rules</div>
+          </div>
+        </div>
+        <div class="card-body">
+          <span class="section-label">1. Target IM Channel</span>
+          <div class="segmented" role="tablist" aria-label="Channel selector">
+            <button type="button" class="seg-btn active" id="ch-feishu" data-channel="feishu" aria-selected="true">Feishu (Lark)</button>
+            <button type="button" class="seg-btn" id="ch-wecom" data-channel="wecom" aria-selected="false">WeCom</button>
+          </div>
+
+          <span class="section-label">2. One-Click Scenarios</span>
+          <div class="preset-stack">
+            <button type="button" class="preset-btn" id="preset-qa">
+              <span class="preset-icon qa">QA</span>
+              <span class="preset-text">
+                <span class="preset-title">Knowledge Base Q&amp;A</span>
+                <span class="preset-desc">Standard FAQ query routed to Dify RAG pipeline</span>
+              </span>
+              <span class="preset-arrow">&rarr;</span>
+            </button>
+            <button type="button" class="preset-btn" id="preset-escalate">
+              <span class="preset-icon esc">N8</span>
+              <span class="preset-text">
+                <span class="preset-title">Escalate to Human + n8n</span>
+                <span class="preset-desc">Trigger escalation keyword with HMAC-SHA256 ticket</span>
+              </span>
+              <span class="preset-arrow">&rarr;</span>
+            </button>
+            <button type="button" class="preset-btn" id="preset-replay">
+              <span class="preset-icon dup">TTL</span>
+              <span class="preset-text">
+                <span class="preset-title">Duplicate Event Replay</span>
+                <span class="preset-desc">Resend the same event_id to verify TTL dedup guard</span>
+              </span>
+              <span class="preset-arrow">&rarr;</span>
+            </button>
+          </div>
+
+          <div class="form-divider"></div>
+
+          <span class="section-label">3. Custom Webhook Payload</span>
+          <form id="sim-form">
+            <div class="form-grid">
+              <div class="field">
+                <label for="input-event-id">
+                  <span>Event ID</span>
+                  <button type="button" class="inline-link" id="btn-gen-id">New ID</button>
+                </label>
+                <input type="text" id="input-event-id" class="mono" placeholder="evt_demo_..." autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="input-user-id"><span>User ID</span></label>
+                <input type="text" id="input-user-id" class="mono" value="ou_demo_alice" autocomplete="off" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="input-text"><span>User Message</span></label>
+              <textarea id="input-text" placeholder="Ask a knowledge base question or type 'human' / '转人工' to trigger escalation..."></textarea>
+            </div>
+
+            <div class="checkbox-row">
+              <label class="checkbox-label">
+                <input type="checkbox" id="input-live-api" />
+                <span>Call live Dify / n8n if configured</span>
+              </label>
+              <span class="badge badge-neutral" id="upstream-mode-badge">Sandbox</span>
+            </div>
+
+            <div class="action-row">
+              <button type="submit" class="btn-primary" id="btn-send">Send Event</button>
+              <button type="button" class="btn-secondary" id="btn-clear">Clear</button>
+            </div>
+            <div class="error-banner" id="error-banner" role="alert"></div>
+          </form>
+        </div>
+      </div>
+
+      <!-- Right: Pipeline + Chat Bubbles + JSON -->
+      <div class="right-stack">
+        <!-- Pipeline Card -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Live Execution Pipeline</div>
+              <div class="card-subtitle" id="pipeline-subtitle">Send an event or pick a one-click scenario to inspect each stage</div>
+            </div>
+            <div id="pipeline-meta-badge"></div>
+          </div>
+          <div class="card-body">
+            <div class="pipeline-grid" id="pipeline-steps">
+              <div class="step-card">
+                <div class="step-head"><span class="step-num">STEP 01</span><span class="badge badge-skipped">IDLE</span></div>
+                <div class="step-name">Signature &amp; Timestamp Guard</div>
+                <div class="step-detail">Validates channel signature &amp; ±5m replay window</div>
+                <div class="step-foot">-- ms</div>
+              </div>
+              <div class="step-card">
+                <div class="step-head"><span class="step-num">STEP 02</span><span class="badge badge-skipped">IDLE</span></div>
+                <div class="step-name">TTL Dedup Cache</div>
+                <div class="step-detail">Blocks duplicate retries via bounded TTL store</div>
+                <div class="step-foot">-- ms</div>
+              </div>
+              <div class="step-card">
+                <div class="step-head"><span class="step-num">STEP 03</span><span class="badge badge-skipped">IDLE</span></div>
+                <div class="step-name">Bounded Async Pool</div>
+                <div class="step-detail">Non-blocking enqueue for fast 200 OK ACK</div>
+                <div class="step-foot">-- ms</div>
+              </div>
+              <div class="step-card">
+                <div class="step-head"><span class="step-num">STEP 04</span><span class="badge badge-skipped">IDLE</span></div>
+                <div class="step-name">Dify RAG / n8n HMAC</div>
+                <div class="step-detail">Answers via RAG or signs escalation webhook</div>
+                <div class="step-foot">-- ms</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Chat Bubbles + Structured Result JSON -->
+        <div class="output-grid">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Conversation &amp; Dispatch Stream</div>
+                <div class="card-subtitle">Click any exchange to inspect its trace</div>
+              </div>
+              <span class="badge badge-neutral" id="turn-count">0 events</span>
+            </div>
+            <div class="chat-list" id="chat-list">
+              <div class="empty-state" id="chat-empty">
+                <strong>No simulated events yet</strong>
+                Trigger a Knowledge Base Q&amp;A, Human Escalation, or Duplicate Replay from the left panel.
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Sanitized Result JSON</div>
+                <div class="card-subtitle">Zero secrets exposed</div>
+              </div>
+              <button type="button" class="btn-mini" id="btn-copy-json">Copy JSON</button>
+            </div>
+            <pre class="json-panel" id="json-output">// Structured simulation output will appear here...</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const state = {
+        channel: "feishu",
+        userIdTouched: false,
+        lastEventId: "",
+        lastChannel: "feishu",
+        lastText: "",
+        turns: [],
+        selectedIndex: -1,
+        busy: false
+      };
+
+      const el = {
+        healthDot: document.getElementById("health-dot"),
+        healthPillText: document.getElementById("health-pill-text"),
+        kpiStatus: document.getElementById("kpi-status"),
+        kpiStatusDot: document.getElementById("kpi-status-dot"),
+        kpiStatusText: document.getElementById("kpi-status-text"),
+        kpiWorkers: document.getElementById("kpi-workers"),
+        kpiQueue: document.getElementById("kpi-queue"),
+        kpiInflight: document.getElementById("kpi-inflight"),
+        kpiDedup: document.getElementById("kpi-dedup"),
+        refreshHealthBtn: document.getElementById("refresh-health-btn"),
+        chFeishu: document.getElementById("ch-feishu"),
+        chWecom: document.getElementById("ch-wecom"),
+        presetQA: document.getElementById("preset-qa"),
+        presetEscalate: document.getElementById("preset-escalate"),
+        presetReplay: document.getElementById("preset-replay"),
+        simForm: document.getElementById("sim-form"),
+        inputEventId: document.getElementById("input-event-id"),
+        inputUserId: document.getElementById("input-user-id"),
+        inputText: document.getElementById("input-text"),
+        inputLiveApi: document.getElementById("input-live-api"),
+        upstreamModeBadge: document.getElementById("upstream-mode-badge"),
+        btnGenId: document.getElementById("btn-gen-id"),
+        btnSend: document.getElementById("btn-send"),
+        btnClear: document.getElementById("btn-clear"),
+        errorBanner: document.getElementById("error-banner"),
+        pipelineSubtitle: document.getElementById("pipeline-subtitle"),
+        pipelineMetaBadge: document.getElementById("pipeline-meta-badge"),
+        pipelineSteps: document.getElementById("pipeline-steps"),
+        chatList: document.getElementById("chat-list"),
+        turnCount: document.getElementById("turn-count"),
+        jsonOutput: document.getElementById("json-output"),
+        btnCopyJson: document.getElementById("btn-copy-json")
+      };
+
+      function randomId(prefix) {
+        const bytes = new Uint8Array(4);
+        if (window.crypto && window.crypto.getRandomValues) {
+          window.crypto.getRandomValues(bytes);
+        } else {
+          for (let i = 0; i < bytes.length; i++) {
+            bytes[i] = Math.floor(Math.random() * 256);
+          }
+        }
+        const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+        return prefix + "_" + hex;
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function formatJsonHighlight(obj) {
+        const raw = JSON.stringify(obj, null, 2);
+        const escaped = escapeHtml(raw);
+        return escaped.replace(
+          /(&quot;(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\&]|&(?!quot;))*&quot;(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
+          function (match) {
+            let cls = "j-num";
+            if (match.startsWith("&quot;")) {
+              cls = match.endsWith(":") ? "j-key" : "j-str";
+            } else if (match === "true" || match === "false") {
+              cls = "j-bool";
+            } else if (match === "null") {
+              cls = "j-null";
+            }
+            return '<span class="' + cls + '">' + match + "</span>";
+          }
+        );
+      }
+
+      function showError(msg) {
+        if (!msg) {
+          el.errorBanner.style.display = "none";
+          el.errorBanner.textContent = "";
+          return;
+        }
+        el.errorBanner.textContent = msg;
+        el.errorBanner.style.display = "block";
+      }
+
+      function setBusy(busy) {
+        state.busy = busy;
+        el.btnSend.disabled = busy;
+        el.presetQA.disabled = busy;
+        el.presetEscalate.disabled = busy;
+        el.presetReplay.disabled = busy;
+        el.btnSend.textContent = busy ? "Simulating..." : "Send Event";
+      }
+
+      function setChannel(ch) {
+        state.channel = ch;
+        el.chFeishu.classList.toggle("active", ch === "feishu");
+        el.chFeishu.setAttribute("aria-selected", String(ch === "feishu"));
+        el.chWecom.classList.toggle("active", ch === "wecom");
+        el.chWecom.setAttribute("aria-selected", String(ch === "wecom"));
+        if (!state.userIdTouched) {
+          el.inputUserId.value = ch === "wecom" ? "demo_alex" : "ou_demo_alice";
+        }
+      }
+
+      async function fetchHealth() {
+        try {
+          const res = await fetch("/healthz", { cache: "no-store" });
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          const data = await res.json();
+          el.kpiStatus.className = "status-badge-ok";
+          el.kpiStatusDot.className = "dot";
+          el.kpiStatusText.textContent = data.status === "ok" ? "Healthy" : String(data.status || "OK");
+          el.healthDot.className = "dot";
+          el.healthPillText.textContent = "GET /healthz · 200 OK";
+          el.kpiWorkers.textContent = data.workers !== undefined ? String(data.workers) : "-";
+          el.kpiQueue.textContent = data.queue_depth !== undefined ? String(data.queue_depth) : "-";
+          el.kpiInflight.textContent = data.in_flight !== undefined ? String(data.in_flight) : "-";
+          el.kpiDedup.textContent = data.dedup_entries !== undefined ? String(data.dedup_entries) : "-";
+        } catch (err) {
+          el.kpiStatus.className = "status-badge-err";
+          el.kpiStatusDot.className = "dot error";
+          el.kpiStatusText.textContent = "Offline";
+          el.healthDot.className = "dot error";
+          el.healthPillText.textContent = "GET /healthz · Error";
+        }
+      }
+
+      function badgeClassForStatus(status) {
+        switch (status) {
+          case "passed": return "badge-passed";
+          case "escalated": return "badge-escalated";
+          case "blocked": return "badge-blocked";
+          default: return "badge-skipped";
+        }
+      }
+
+      function renderPipeline(turn) {
+        if (!turn) {
+          el.pipelineSubtitle.textContent = "Send an event or pick a one-click scenario to inspect each stage";
+          el.pipelineMetaBadge.innerHTML = "";
+          return;
+        }
+        const r = turn.response;
+        const chLabel = r.channel === "wecom" ? "WeCom" : "Feishu";
+        el.pipelineSubtitle.textContent = chLabel + " · " + r.event_id + " · Total " + r.total_duration_ms.toFixed(2) + " ms";
+
+        let outcomeCls = "badge-passed";
+        let outcomeText = "ANSWERED";
+        if (r.outcome === "escalated") {
+          outcomeCls = "badge-escalated";
+          outcomeText = "ESCALATED";
+        } else if (r.outcome === "deduplicated") {
+          outcomeCls = "badge-blocked";
+          outcomeText = "DEDUPLICATED";
+        }
+        el.pipelineMetaBadge.innerHTML = '<span class="badge ' + outcomeCls + '">' + outcomeText + "</span>";
+
+        const stepsHtml = (r.pipeline || []).map(function (step, idx) {
+          const num = "STEP 0" + (idx + 1);
+          const status = step.status || "skipped";
+          const ms = typeof step.duration_ms === "number" ? step.duration_ms.toFixed(2) + " ms" : "-- ms";
+          return (
+            '<div class="step-card status-' + escapeHtml(status) + '">' +
+              '<div class="step-head">' +
+                '<span class="step-num">' + num + "</span>" +
+                '<span class="badge ' + badgeClassForStatus(status) + '">' + escapeHtml(status) + "</span>" +
+              "</div>" +
+              '<div class="step-name">' + escapeHtml(step.name) + "</div>" +
+              '<div class="step-detail">' + escapeHtml(step.detail) + "</div>" +
+              '<div class="step-foot">latency: ' + escapeHtml(ms) + "</div>" +
+            "</div>"
+          );
+        }).join("");
+        el.pipelineSteps.innerHTML = stepsHtml;
+      }
+
+      function renderJson(turn) {
+        if (!turn) {
+          el.jsonOutput.textContent = "// Structured simulation output will appear here...";
+          return;
+        }
+        el.jsonOutput.innerHTML = formatJsonHighlight(turn.response);
+      }
+
+      function renderChat() {
+        const count = state.turns.length;
+        el.turnCount.textContent = count + (count === 1 ? " event" : " events");
+
+        if (count === 0) {
+          el.chatList.innerHTML =
+            '<div class="empty-state" id="chat-empty">' +
+              "<strong>No simulated events yet</strong>" +
+              "Trigger a Knowledge Base Q&amp;A, Human Escalation, or Duplicate Replay from the left panel." +
+            "</div>";
+          return;
+        }
+
+        const html = state.turns.map(function (turn, idx) {
+          const r = turn.response;
+          const isSelected = idx === state.selectedIndex;
+          const chLabel = r.channel === "wecom" ? "WeCom" : "Feishu";
+
+          let botClass = "bubble bot";
+          let botBadge = '<span class="badge badge-passed">Dify RAG</span>';
+          if (r.outcome === "escalated") {
+            botClass += " escalated";
+            botBadge = '<span class="badge badge-escalated">n8n Escalated</span>';
+          } else if (r.outcome === "deduplicated") {
+            botClass += " deduplicated";
+            botBadge = '<span class="badge badge-blocked">Dedup Guard</span>';
+          }
+
+          let hmacHtml = "";
+          if (r.escalation) {
+            const esc = r.escalation;
+            const shortSig = esc.signature_preview && esc.signature_preview.length > 44
+              ? esc.signature_preview.slice(0, 44) + "..."
+              : (esc.signature_preview || "");
+            hmacHtml =
+              '<div class="hmac-box">' +
+                '<div class="hmac-row"><span class="hmac-k">Ticket:</span><span class="hmac-v green">' + escapeHtml(esc.ticket_id) + '</span><span class="hmac-k">· Workflow:</span><span>' + escapeHtml(esc.target_workflow) + "</span></div>" +
+                '<div class="hmac-row"><span class="hmac-k">' + escapeHtml(esc.signature_header) + ':</span><span class="hmac-v">' + escapeHtml(shortSig) + "</span></div>" +
+              "</div>";
+          }
+
+          return (
+            '<div class="turn-group' + (isSelected ? " selected" : "") + '" data-turn-index="' + idx + '">' +
+              '<div class="bubble-row user">' +
+                '<div class="bubble-meta"><span>' + escapeHtml(chLabel) + "</span><span>·</span><span>" + escapeHtml(r.user_id) + "</span><span>·</span><span>" + escapeHtml(r.event_id) + "</span></div>" +
+                '<div class="bubble user">' + escapeHtml(turn.text) + "</div>" +
+              "</div>" +
+              '<div class="bubble-row bot">' +
+                '<div class="bubble-meta">' + botBadge + "<span>" + escapeHtml(r.total_duration_ms.toFixed(2)) + " ms</span></div>" +
+                '<div class="' + botClass + '">' + escapeHtml(r.reply) + hmacHtml + "</div>" +
+              "</div>" +
+            "</div>"
+          );
+        }).join("");
+
+        el.chatList.innerHTML = html;
+        el.chatList.scrollTop = el.chatList.scrollHeight;
+      }
+
+      function selectTurn(idx) {
+        if (idx < 0 || idx >= state.turns.length) return;
+        state.selectedIndex = idx;
+        renderChat();
+        renderPipeline(state.turns[idx]);
+        renderJson(state.turns[idx]);
+      }
+
+      async function simulate(opts) {
+        showError("");
+        setBusy(true);
+        try {
+          const payload = {
+            channel: opts.channel || state.channel,
+            event_id: opts.eventId || "",
+            user_id: opts.userId || el.inputUserId.value.trim(),
+            text: opts.text,
+            use_live_api: Boolean(el.inputLiveApi.checked)
+          };
+          const res = await fetch("/demo/api/simulate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            throw new Error(data.error || ("Simulation failed with HTTP " + res.status));
+          }
+
+          state.lastEventId = data.event_id;
+          state.lastChannel = data.channel;
+          state.lastText = payload.text;
+          el.inputEventId.value = data.event_id;
+
+          if (data.runtime) {
+            const liveReady = data.runtime.dify_configured || data.runtime.n8n_configured;
+            el.upstreamModeBadge.textContent = el.inputLiveApi.checked && liveReady ? "Live API" : "Sandbox";
+          }
+
+          state.turns.push({ text: payload.text, response: data });
+          selectTurn(state.turns.length - 1);
+          await fetchHealth();
+          return data;
+        } catch (err) {
+          showError(err && err.message ? err.message : "Failed to run simulation");
+          return null;
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      // Channel toggle
+      el.chFeishu.addEventListener("click", function () { setChannel("feishu"); });
+      el.chWecom.addEventListener("click", function () { setChannel("wecom"); });
+
+      el.inputUserId.addEventListener("input", function () {
+        state.userIdTouched = true;
+      });
+
+      el.btnGenId.addEventListener("click", function () {
+        el.inputEventId.value = randomId("evt_demo");
+      });
+
+      el.refreshHealthBtn.addEventListener("click", function () {
+        fetchHealth();
+      });
+
+      el.inputLiveApi.addEventListener("change", function () {
+        el.upstreamModeBadge.textContent = el.inputLiveApi.checked ? "Live if set" : "Sandbox";
+      });
+
+      // Quick scenario 1: Knowledge Base Q&A
+      el.presetQA.addEventListener("click", function () {
+        if (state.busy) return;
+        const evtId = randomId("evt_qa");
+        const query = "How do employees apply for annual leave and remote work approval?";
+        el.inputEventId.value = evtId;
+        el.inputText.value = query;
+        simulate({ channel: state.channel, eventId: evtId, text: query });
+      });
+
+      // Quick scenario 2: Escalate to Human + n8n
+      el.presetEscalate.addEventListener("click", function () {
+        if (state.busy) return;
+        const evtId = randomId("evt_esc");
+        const query = "Urgent billing discrepancy on invoice #2026-884 — please connect me to a human agent now.";
+        el.inputEventId.value = evtId;
+        el.inputText.value = query;
+        simulate({ channel: state.channel, eventId: evtId, text: query });
+      });
+
+      // Quick scenario 3: Duplicate Event Replay
+      el.presetReplay.addEventListener("click", async function () {
+        if (state.busy) return;
+        if (state.lastEventId) {
+          setChannel(state.lastChannel);
+          const replayText = state.lastText || "Replayed webhook callback payload";
+          el.inputEventId.value = state.lastEventId;
+          el.inputText.value = replayText;
+          await simulate({ channel: state.lastChannel, eventId: state.lastEventId, text: replayText });
+          return;
+        }
+        // No prior event yet: seed one event first, then immediately replay the same event_id.
+        const evtId = randomId("evt_dup");
+        const text = "How do I request corporate VPN access for a new engineer?";
+        el.inputEventId.value = evtId;
+        el.inputText.value = text;
+        const first = await simulate({ channel: state.channel, eventId: evtId, text: text });
+        if (first) {
+          await simulate({ channel: state.channel, eventId: evtId, text: text });
+        }
+      });
+
+      // Custom form submit
+      el.simForm.addEventListener("submit", function (e) {
+        e.preventDefault();
+        if (state.busy) return;
+        const text = el.inputText.value.trim();
+        if (!text) {
+          showError("Please enter a message before sending.");
+          return;
+        }
+        const eventId = el.inputEventId.value.trim() || randomId("evt_custom");
+        el.inputEventId.value = eventId;
+        simulate({
+          channel: state.channel,
+          eventId: eventId,
+          userId: el.inputUserId.value.trim(),
+          text: text
+        });
+      });
+
+      // Clear log
+      el.btnClear.addEventListener("click", function () {
+        state.turns = [];
+        state.selectedIndex = -1;
+        state.lastEventId = "";
+        state.lastText = "";
+        el.inputEventId.value = randomId("evt_demo");
+        showError("");
+        renderChat();
+        renderPipeline(null);
+        renderJson(null);
+      });
+
+      // Click turn to inspect
+      el.chatList.addEventListener("click", function (e) {
+        const group = e.target.closest(".turn-group");
+        if (!group) return;
+        const idx = parseInt(group.getAttribute("data-turn-index"), 10);
+        if (!Number.isNaN(idx)) {
+          selectTurn(idx);
+        }
+      });
+
+      // Copy JSON
+      el.btnCopyJson.addEventListener("click", function () {
+        if (state.selectedIndex < 0 || !state.turns[state.selectedIndex]) return;
+        const raw = JSON.stringify(state.turns[state.selectedIndex].response, null, 2);
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(raw).then(function () {
+            el.btnCopyJson.textContent = "Copied!";
+            setTimeout(function () { el.btnCopyJson.textContent = "Copy JSON"; }, 1400);
+          }).catch(function () {});
+        }
+      });
+
+      // Initial state
+      el.inputEventId.value = randomId("evt_demo");
+      el.inputText.value = "How do employees apply for annual leave and remote work approval?";
+      fetchHealth();
+      setInterval(fetchHealth, 5000);
+    })();
+  </script>
+</body>
+</html>

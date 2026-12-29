@@ -24,6 +24,8 @@ type Dependencies struct {
 	Dedup         *dedup.Cache
 	FeishuHandler http.Handler
 	WeComHandler  http.Handler
+	DemoEnabled   bool
+	DemoHandler   http.Handler
 	Logger        *slog.Logger
 }
 
@@ -67,6 +69,10 @@ func New(deps Dependencies) *Server {
 	if deps.WeComHandler != nil {
 		mux.Handle("GET /webhooks/wecom", deps.WeComHandler)
 		mux.Handle("POST /webhooks/wecom", deps.WeComHandler)
+	}
+	if deps.DemoEnabled && deps.DemoHandler != nil {
+		mux.Handle("GET /demo", deps.DemoHandler)
+		mux.Handle("POST /demo/api/simulate", deps.DemoHandler)
 	}
 
 	// Place requestLogMiddleware outside recoverMiddleware so panicked requests still emit
