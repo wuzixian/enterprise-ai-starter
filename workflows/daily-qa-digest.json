@@ -21,7 +21,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+        "url": "={{ ($env.FEISHU_BASE_URL || 'https://open.feishu.cn').replace(/\\/+$/, '') + '/open-apis/auth/v3/tenant_access_token/internal' }}",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ { \"app_id\": $env.FEISHU_APP_ID, \"app_secret\": $env.FEISHU_APP_SECRET } }}",
@@ -38,7 +38,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "=https://open.feishu.cn/open-apis/bitable/v1/apps/{{ $env.FEISHU_BITABLE_APP_TOKEN }}/tables/{{ $env.FEISHU_BITABLE_TABLE_ID }}/records/search",
+        "url": "={{ ($env.FEISHU_BASE_URL || 'https://open.feishu.cn').replace(/\\/+$/, '') + '/open-apis/bitable/v1/apps/' + $env.FEISHU_BITABLE_APP_TOKEN + '/tables/' + $env.FEISHU_BITABLE_TABLE_ID + '/records/search' }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -74,7 +74,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "={{ ($env.DIFY_BASE_URL || 'http://host.docker.internal:8080/v1') + '/chat-messages' }}",
+        "url": "={{ ($env.DIFY_BASE_URL || 'http://host.docker.internal:8080/v1').replace(/\\/+$/, '') + '/chat-messages' }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -181,9 +181,11 @@
   "pinData": {},
   "tags": [
     {
+      "id": "tag-enterprise-ai",
       "name": "enterprise-ai"
     },
     {
+      "id": "tag-daily-digest",
       "name": "daily-digest"
     }
   ]

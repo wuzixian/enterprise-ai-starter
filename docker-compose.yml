@@ -67,6 +67,7 @@ services:
       N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
       WEBHOOK_URL: ${N8N_PUBLIC_URL:-http://127.0.0.1:5678/}
       N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-change_me_32_char_n8n_encryption_key}
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
       NODE_FUNCTION_ALLOW_BUILTIN: crypto
       GENERIC_TIMEZONE: ${TZ:-Asia/Shanghai}
       TZ: ${TZ:-Asia/Shanghai}
@@ -74,6 +75,7 @@ services:
       DIFY_BASE_URL: ${DIFY_BASE_URL:-http://host.docker.internal:8080/v1}
       DIFY_API_KEY: ${DIFY_API_KEY:-}
       DIFY_DIGEST_API_KEY: ${DIFY_DIGEST_API_KEY:-}
+      FEISHU_BASE_URL: ${FEISHU_BASE_URL:-https://open.feishu.cn}
       FEISHU_APP_ID: ${FEISHU_APP_ID:-}
       FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
       FEISHU_BITABLE_APP_TOKEN: ${FEISHU_BITABLE_APP_TOKEN:-}

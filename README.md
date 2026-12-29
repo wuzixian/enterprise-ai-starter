@@ -134,7 +134,11 @@ curl -s http://127.0.0.1:8090/healthz
 2. 在左侧菜单选择 **Workflows → Import from File**，依次导入：
    - `workflows/escalation-to-feishu-bitable.json`
    - `workflows/daily-qa-digest.json`
-3. 确认 `.env` 中已填写 `N8N_WEBHOOK_SECRET`、`FEISHU_BITABLE_APP_TOKEN`、`FEISHU_BITABLE_TABLE_ID`、`FEISHU_ONCALL_BOT_WEBHOOK` 与 `MANAGEMENT_GROUP_WEBHOOK` 后，将工作流切换为 **Active**。
+   - 也可通过 n8n CLI 一键批量导入挂载目录（无需手工逐个上传）：
+     ```bash
+     docker compose exec -T n8n n8n import:workflow --separate --input=/workflows
+     ```
+3. 确认 `.env` 中已填写 `N8N_WEBHOOK_SECRET`、`FEISHU_BITABLE_APP_TOKEN`、`FEISHU_BITABLE_TABLE_ID`、`FEISHU_ONCALL_BOT_WEBHOOK` 与 `MANAGEMENT_GROUP_WEBHOOK`（如需对接国际版 Lark 或私有化网关，可同步配置 `FEISHU_BASE_URL`）后，将工作流切换为 **Active**。
    - **n8n 内置模块权限要求**：`docker-compose.yml` 已为 `n8n` 配置 `NODE_FUNCTION_ALLOW_BUILTIN=crypto`。若接入外部自托管 n8n 实例，**必须配置 `NODE_FUNCTION_ALLOW_BUILTIN=crypto`**，以允许 Code 节点调用 Node 内置 `crypto` 模块执行 HMAC-SHA256 验签。
    - **Webhook 密钥强制验签（fail-closed）**：`escalation-to-feishu-bitable.json` 在 `N8N_WEBHOOK_SECRET` 为空时默认拒绝请求并返回 `401`。`docker-compose.yml` 与 `.env.example` 仅提供演示默认值 `demo-n8n-webhook-secret-change-me`，**生产环境必须替换为强随机密钥**（例如 `openssl rand -hex 32`）。
 
